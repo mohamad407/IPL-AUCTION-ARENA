@@ -1,0 +1,12 @@
+[
+{"code":"CSK","name":"Chennai Super Kings","purseLakh":2805,"slots":6,"osSlots":2,"color":"#F9CD05"},
+{"code":"DC","name":"Delhi Capitals","purseLakh":3950,"slots":9,"osSlots":4,"color":"#2561AE"},
+{"code":"GT","name":"Gujarat Titans","purseLakh":875,"slots":3,"osSlots":2,"color":"#1C2C5B"},
+{"code":"KKR","name":"Kolkata Knight Riders","purseLakh":4165,"slots":8,"osSlots":3,"color":"#3A225D"},
+{"code":"LSG","name":"Lucknow Super Giants","purseLakh":4745,"slots":7,"osSlots":3,"color":"#00A6E0"},
+{"code":"MI","name":"Mumbai Indians","purseLakh":3260,"slots":9,"osSlots":2,"color":"#004BA0"},
+{"code":"PBKS","name":"Punjab Kings","purseLakh":1860,"slots":6,"osSlots":2,"color":"#D71920"},
+{"code":"RCB","name":"Royal Challengers Bengaluru","purseLakh":1415,"slots":5,"osSlots":1,"color":"#D4002A"},
+{"code":"RR","name":"Rajasthan Royals","purseLakh":2705,"slots":6,"osSlots":3,"color":"#EA1A85"},
+{"code":"SRH","name":"Sunrisers Hyderabad","purseLakh":4015,"slots":7,"osSlots":3,"color":"#F26522"}
+]

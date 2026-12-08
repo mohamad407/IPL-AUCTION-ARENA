@@ -1,0 +1,27 @@
+process.env.BID_MS = 600; process.env.GAP_MS = 150; process.env.PORT = 0;
+const { server } = require('../server'); const ioc = require('socket.io-client');
+const emit = (s, e, ...a) => new Promise(r => s.emit(e, ...a, r));
+server.listen(0, async () => {
+  const url = 'http://localhost:' + server.address().port;
+  const A = ioc(url, { auth: { uid: 'a', name: 'A' } }), B = ioc(url, { auth: { uid: 'b', name: 'B' } });
+  const { code } = await emit(A, 'createRoom'); console.log('room', code);
+  console.log('join B', await emit(B, 'joinRoom', code));
+  console.log('A picks CSK', await emit(A, 'pickTeam', 'CSK'));
+  console.log('B picks CSK (should fail)', await emit(B, 'pickTeam', 'CSK'));
+  console.log('B picks GT', await emit(B, 'pickTeam', 'GT'));
+  let st; A.on('state', s => st = s);
+  console.log('B start (should fail)', await emit(B, 'start', {}));
+  await emit(A, 'start', {});
+  await new Promise(r => setTimeout(r, 100));
+  const first = st.current.price; const r1 = await emit(A, 'bid'); const r2 = await emit(A, 'bid');
+  console.log('base', first, 'bid1', r1, 'immediate rebid (should fail)', r2, 'price now', st.current.price);
+  await new Promise(r => setTimeout(r, 60000));
+  const sold = st.history.filter(h => h.type === 'SOLD'), uns = st.history.filter(h => h.type === 'UNSOLD');
+  const bad = st.teams.filter(t => t.purse < 0 || t.slots < 0 || t.osSlots < 0);
+  console.log('sold', sold.length, 'unsold', uns.length, 'invalid teams', bad.length);
+  console.log('sample', sold.slice(0, 3));
+  console.log('purse ok', st.teams.every(t => t.purse === require('../seed/ipl2027_teams.json').find(x => x.code === t.code).purseLakh - t.squad.reduce((s, p) => s + p.price, 0)));
+  console.log('A skip vote after bid-state check:', await emit(A, 'voteStart', 'player'));
+  console.log('iq', (await emit(A, 'iq', 'how much purse do I have left?')).answer);
+  process.exit(0);
+});

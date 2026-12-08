@@ -1,0 +1,21 @@
+{
+  "name": "ipl-auction-arena",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed:check": "node test/seed.test.js",
+    "test": "node test/seed.test.js && node test/allocation.test.js && node test/voting.test.js && node test/auctioniq.test.js && node test/ai.test.js && node test/multiplayer.test.js && node test/persistence.test.js && node test/smoke.test.js",
+    "test:browser": "python3 scripts/browser_voice_test.py"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^4.19.2",
+    "mongodb": "^6.22.0",
+    "socket.io": "^4.7.5"
+  },
+  "devDependencies": {
+    "node-turn": "^0.0.6",
+    "socket.io-client": "^4.7.5"
+  }
+}
