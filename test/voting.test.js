@@ -1,5 +1,5 @@
 // Skip Player / Skip Set rules and timer pause/resume. Short timers via env.
-process.env.BID_MS = 400; process.env.GAP_MS = 300; process.env.VOTE_MS = 1200; process.env.PORT = 0;
+process.env.BID_MS = 400; process.env.GAP_MS = 300; process.env.VOTE_MS = 1200; process.env.PORT = 0; process.env.INTRO_MS = 0;
 const a = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); } console.log('ok  ', m); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const { newRoom, startNext, startVote, resolveVote, endPlayer, P, POOL } = require('../server');
@@ -12,8 +12,8 @@ function roomWith(n) {
 }
 
 (async () => {
-  // majority = floor(N/2)+1, N = human franchise owners
-  for (const [n, need] of [[1, 1], [2, 2], [3, 2], [4, 3], [5, 3]]) {
+  // two YES votes are needed (one if only one owner is present), N = human franchise owners
+  for (const [n, need] of [[1, 1], [2, 2], [3, 2], [4, 2], [5, 2]]) {
     const r = roomWith(n); r.phase = 'bidding'; startNext(r); // starts the first candidate
     r.timer && clearTimeout(r.timer);
     const err = startVote(r, 'player', 'u0');
