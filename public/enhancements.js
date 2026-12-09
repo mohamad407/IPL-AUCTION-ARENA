@@ -48,8 +48,8 @@
     const el = document.createElement('span');
     el.className = 'fl';
     el.textContent = '+' + L(amount);
-    el.style.left = (p.left - c.left + p.width / 2 - 34) + 'px';
-    el.style.top = (p.top - c.top - 6) + 'px';
+    el.style.left = (p.left - c.left + p.width / 2 - 30) + 'px';
+    el.style.top = (p.top - c.top + p.height * 0.15) + 'px';
     el.style.setProperty('--fx', rand(-26, 26).toFixed(0) + 'px');
     if (color) el.style.setProperty('--tcol', color);
     card.appendChild(el);
@@ -322,6 +322,53 @@
   }
 
   /* =====================================================================
+     5. AUCTIONEER INTRO: nobody can bid until the lot has been announced
+     ===================================================================== */
+  function updateIntro() {
+    const c = S.current;
+    if (!(c && c.intro && S.phase === 'bidding')) return;
+    $('bid').disabled = true;
+    setText($('bid'), '🎙️ Auctioneer announcing…');
+    $('phase').className = 'phase';
+    setText($('phase').lastChild, '🎙️ AUCTIONEER');
+  }
+
+  /* =====================================================================
+     6. SOLD TICKER (floating across the top of the screen)
+     ===================================================================== */
+  let tickN = -1;
+  function buildTicker() {
+    if ($('ticker')) return;
+    const hd = document.querySelector('header');
+    if (!hd) return;
+    const t = document.createElement('div');
+    t.id = 'ticker';
+    t.className = 'hide';
+    t.innerHTML = '<span class="tklabel">🔨 SOLD</span><div class="tkwin"><div class="tktrack" id="tktrack"></div></div>';
+    hd.appendChild(t);
+  }
+  function updateTicker() {
+    buildTicker();
+    const sold = S.history.filter(h => h.type === 'SOLD');
+    const show = sold.length > 0 && (S.phase === 'bidding' || S.phase === 'gap' || S.phase === 'done');
+    $('ticker').classList.toggle('hide', !show);
+    if (!show || sold.length === tickN) return;
+    const fresh = tickN >= 0;
+    tickN = sold.length;
+    const items = sold.slice(-12).reverse().map((h, i) => {
+      const tm = S.teams.find(x => x.code === h.team) || {};
+      return `<span class="tk ${fresh && i === 0 ? 'new' : ''}" style="--tc:${tm.color || GOLD}">` +
+        `<b class="tkn">${esc(h.player)}</b><span class="tka">→</span>` +
+        `${logo(h.team, 'tl mini')}<b class="tkt">${esc(tm.name || h.team)}</b>` +
+        `<span class="tkp">${L(h.price)}</span></span>`;
+    }).join('');
+    const dur = Math.max(18, items.length * 3.2);
+    const tr = $('tktrack');
+    tr.style.setProperty('--dur', dur + 's');
+    tr.innerHTML = items + items;       // doubled for a seamless loop
+  }
+
+  /* =====================================================================
      wiring: wrap render()
      ===================================================================== */
   const origRender = window.render;
@@ -332,6 +379,8 @@
       if (!$('upcard') && $('auction')) { buildPanel(); buildAuctioneerControls(); }
       floatingEvents();
       if (S.skip) updateSkipSet();
+      updateIntro();
+      updateTicker();
       watchProgress();
     } catch (e) { console.warn('enhancements', e); }
   };
