@@ -1,0 +1,88 @@
+/* IPL Auction Arena - floating animations + "coming up" panel + auctioneer settings.
+   Uses the individual `translate` property so it never fights the existing transform animations. */
+
+/* ---------- ambient floating layer ---------- */
+.fx{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
+.fx i{position:absolute;bottom:-60px;left:var(--x);font-style:normal;font-size:var(--s);opacity:0;
+  filter:drop-shadow(0 4px 10px rgba(201,164,92,.35));
+  animation:fxrise var(--d) linear var(--delay) infinite}
+.fx i.dot{width:var(--s);height:var(--s);border-radius:50%;font-size:0;
+  background:radial-gradient(circle at 35% 30%,#fff3cf,var(--gold) 55%,transparent 72%);filter:none}
+@keyframes fxrise{
+  0%{opacity:0;translate:0 0;rotate:0deg}
+  10%{opacity:.55}
+  50%{translate:var(--sway) -55vh;rotate:calc(var(--rot)*.5)}
+  90%{opacity:.4}
+  100%{opacity:0;translate:calc(var(--sway)*-1) -115vh;rotate:var(--rot)}
+}
+.orb.d{width:260px;height:260px;background:#3a6a9a;right:18%;bottom:8%;opacity:.16;animation-delay:-3s;animation-duration:27s}
+.orb.e{width:220px;height:220px;background:#a8433f;left:8%;top:6%;opacity:.14;animation-delay:-16s;animation-duration:31s}
+
+/* ---------- gentle floating of key elements ---------- */
+@keyframes bobA{0%,100%{translate:0 0}50%{translate:0 -9px}}
+@keyframes bobB{0%,100%{translate:0 0;rotate:-1.5deg}50%{translate:0 -6px;rotate:1.5deg}}
+@keyframes haloPulse{0%,100%{filter:drop-shadow(0 0 0 rgba(201,164,92,0))}50%{filter:drop-shadow(0 0 14px rgba(201,164,92,.5))}}
+.photo{animation:bobA 5.5s ease-in-out infinite}
+.applogo{animation:bobB 7s ease-in-out infinite}
+#pick .tlogo,.myhead img{animation:bobA 6s ease-in-out infinite}
+#pick .team:nth-child(2n) .tlogo{animation-delay:-1.8s;animation-duration:7s}
+#pick .team:nth-child(3n) .tlogo{animation-delay:-3.4s;animation-duration:5.2s}
+.tile{animation:bobA 7s ease-in-out infinite}
+.tile:nth-child(2){animation-delay:-1.4s}.tile:nth-child(3){animation-delay:-2.8s}.tile:nth-child(4){animation-delay:-4.2s}
+.phase.live{animation:haloPulse 2.4s ease-in-out infinite}
+
+/* ---------- floating bid label + sold burst ---------- */
+.fl{position:absolute;z-index:6;pointer-events:none;font:800 20px var(--serif);color:var(--tcol,var(--gold2));
+  text-shadow:0 2px 14px rgba(0,0,0,.7),0 0 18px var(--tcol,var(--gold));white-space:nowrap;
+  animation:flup 1.5s var(--ease) forwards}
+@keyframes flup{0%{opacity:0;translate:0 10px;scale:.7}15%{opacity:1;scale:1.12}100%{opacity:0;translate:var(--fx,0) -78px;scale:1}}
+.fxburst{position:fixed;z-index:70;pointer-events:none;width:0;height:0}
+.fxburst b{position:absolute;left:0;top:0;font-size:var(--s,22px);font-weight:400;opacity:0;
+  animation:burst var(--t,1.8s) cubic-bezier(.15,.7,.3,1) forwards}
+@keyframes burst{0%{opacity:0;translate:0 0;scale:.3;rotate:0deg}12%{opacity:1}
+  100%{opacity:0;translate:var(--dx) var(--dy);scale:1;rotate:var(--rot)}}
+
+/* ---------- skip-set UX ---------- */
+#sks.queued{border-color:var(--ok);color:var(--ok);opacity:1}
+#skhint{margin-top:8px;font-size:12px;line-height:1.45}
+#skhint b{color:var(--gold2)}
+
+/* ---------- "coming up" panel ---------- */
+#upcard h3 .upbtn{margin-left:auto;min-height:30px;padding:4px 12px;font-size:11px}
+#upcard h3::after{display:none}
+.nextrow{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 12px;scroll-snap-type:x proximity}
+.nx{flex:0 0 auto;min-width:168px;padding:10px 12px;border-radius:9px;border:1px solid var(--line2);scroll-snap-align:start;
+  background:linear-gradient(180deg,rgba(243,234,215,.05),rgba(243,234,215,.012));animation:slidein .5s var(--ease) both;animation-delay:calc(var(--i)*60ms)}
+.nx:first-child{border-color:var(--gold);box-shadow:0 10px 24px -16px rgba(201,164,92,.8)}
+.nx small{display:block;color:var(--gold);font-size:10px;letter-spacing:2px;text-transform:uppercase;font-weight:700}
+.nx b{display:block;font:700 15px var(--serif);color:var(--ivory);margin:2px 0}
+.nx span{color:var(--mut);font-size:12px}
+.upset{border:1px solid var(--line2);border-radius:9px;margin-bottom:8px;background:rgba(243,234,215,.02);overflow:hidden}
+.upset.cur{border-color:rgba(201,164,92,.5)}
+.upset.skipq{border-color:var(--red);opacity:.75}
+.upset>summary{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;font:600 14px var(--serif);color:var(--ivory)}
+.upset>summary::-webkit-details-marker{display:none}
+.upset>summary::before{content:"▸";color:var(--gold);transition:rotate .25s var(--ease)}
+.upset[open]>summary::before{rotate:90deg}
+.upset .tagx{font:700 10px var(--sans);letter-spacing:1.4px;text-transform:uppercase;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
+.upset .tagx.n{color:#1b1407;background:var(--gold);border-color:var(--gold)}
+.upset .tagx.c{color:var(--ok);border-color:var(--ok)}
+.upset .tagx.s{color:var(--red);border-color:var(--red)}
+.uplist{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px;padding:4px 12px 12px}
+.upr{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:7px;background:rgba(243,234,215,.035);font-size:13px;animation:rise .4s var(--ease) both;animation-delay:calc(var(--i)*35ms)}
+.upr em{font-style:normal;color:var(--gold);font-weight:700;min-width:22px}
+.upr .pn2{flex:1;color:var(--ivory)}
+.upr .pc2{color:var(--mut);font-size:11px}
+.upr .pb2{color:var(--gold2);font-weight:700;font-variant-numeric:tabular-nums}
+.upr.os .pn2::after{content:" ✈";font-size:11px}
+.upmore{max-height:520px;overflow:auto;padding-right:4px}
+
+/* ---------- auctioneer settings ---------- */
+.aucset{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line2)}
+.aucset label{font-size:12px;color:var(--mut)}
+.aucset select{max-width:240px}
+.speaking-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#555;margin-right:6px;vertical-align:middle}
+.speaking-dot.on{background:var(--gold);animation:ping 1.2s infinite}
+
+@media(max-width:560px){.fx i:nth-child(n+13){display:none}.uplist{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.fx{display:none}.photo,.applogo,.tile,#pick .tlogo,.myhead img{animation:none!important}}
