@@ -380,10 +380,13 @@
         `${logo(h.team, 'tl mini')}<b class="tkt">${esc(tm.name || h.team)}</b>` +
         `<span class="tkp">${L(h.price)}</span></span>`;
     }).join('');
-    const dur = Math.max(18, items.length * 3.2);
-    const tr = $('tktrack');
-    tr.style.setProperty('--dur', dur + 's');
-    tr.innerHTML = items + items;       // doubled for a seamless loop
+    const tr = $('tktrack'), win = tr.parentElement;
+    tr.innerHTML = items;
+    const w1 = Math.max(tr.scrollWidth, 1);
+    const k = Math.max(1, Math.ceil((win.clientWidth + 40) / w1));   // fill the bar even with one sale
+    const group = items.repeat(k);
+    tr.innerHTML = group + group;                                     // doubled for a seamless loop
+    tr.style.setProperty('--dur', Math.max(12, (w1 * k) / 70) + 's'); // about 70 px per second
   }
 
   /* =====================================================================
