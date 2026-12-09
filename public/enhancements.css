@@ -94,7 +94,9 @@
 .tkwin{flex:1;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent);-webkit-mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
 .tktrack{display:inline-flex;white-space:nowrap;width:max-content;animation:tkmove var(--dur,30s) linear infinite}
 .tkwin:hover .tktrack{animation-play-state:paused}
-@keyframes tkmove{to{translate:-50% 0}}
+/* the ticker keeps moving even when the OS asks for reduced motion (that rule would freeze it) */
+#ticker .tktrack{animation-name:tkmove!important;animation-duration:var(--dur,30s)!important;animation-iteration-count:infinite!important;animation-timing-function:linear!important}
+@keyframes tkmove{from{transform:translateX(0)}to{transform:translateX(-50%)}}
 .tk{display:inline-flex;align-items:center;gap:7px;margin-right:34px;font-size:13px;color:var(--ivory)}
 .tk .tkn{font-family:var(--serif)}
 .tk .tka{color:var(--gold)}
