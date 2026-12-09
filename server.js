@@ -22,6 +22,20 @@ const RETAINED = require('./seed/ipl2027_retained_players.json').players || [];
 const BID_MS = +process.env.BID_MS || 12000;
 const GAP_MS = +process.env.GAP_MS || 4000;
 const VOTE_MS = +process.env.VOTE_MS || 30000;
+// Time the auctioneer needs to announce a lot (name, country, "bidding starts now").
+// Nobody (humans or AI) can bid until it is over. INTRO_MS=0 disables it (used by tests).
+const INTRO_FIXED = process.env.INTRO_MS !== undefined && process.env.INTRO_MS !== ''
+  ? +process.env.INTRO_MS
+  : null;
+const WELCOME_MS = +process.env.WELCOME_MS || 2600;
+
+const introMs = (player, withWelcome) =>
+  INTRO_FIXED !== null
+    ? INTRO_FIXED
+    : 1800 +
+      (player.fullName.length + player.country.length) * 95 +
+      1500 +
+      (withWelcome ? WELCOME_MS : 0);
 
 const STEP = 50;
 const MAX_SQUAD = 25;
@@ -157,6 +171,7 @@ function check(room, code) {
 
   if (room.phase !== 'bidding' || !c) return 'No active bidding';
   if (room.vote) return 'A skip vote is in progress';
+  if (c.intro) return 'The auctioneer is still announcing the player';
   if (!t) return 'Unknown team';
   if (c.bidder === code) return 'You already hold the highest bid';
 
@@ -319,6 +334,7 @@ function snapshot(room) {
       price: c.price,
       bidder: c.bidder,
       nextPrice: nextPrice(c),
+      intro: !!c.intro,
       deadline: c.deadline,
       bids: c.bids.slice(-8)
     },
@@ -502,7 +518,9 @@ function pauseForVote(room) {
   const now = Date.now();
   let resumeMs = BID_MS;
 
-  if (room.phase === 'bidding' && room.current) {
+  if (room.phase === 'bidding' && room.current && room.current.intro) {
+    resumeMs = Math.max(0, (room.current.introUntil || now) - now);
+  } else if (room.phase === 'bidding' && room.current) {
     resumeMs = Math.max(
       0,
       (room.current.deadline || now) - now
@@ -525,7 +543,9 @@ function pauseForVote(room) {
 }
 
 function resumeAfterVote(room, ms) {
-  if (room.phase === 'bidding') {
+  if (room.phase === 'bidding' && room.current && room.current.intro) {
+    startIntro(room, Math.max(300, ms));
+  } else if (room.phase === 'bidding') {
     scheduleBidEnd(room, Math.max(500, ms));
     scheduleAI(room);
   } else if (room.phase === 'gap') {
@@ -558,11 +578,15 @@ function startNext(room) {
     price: player.reservePriceLakh,
     bidder: null,
     bids: [],
-    deadline: null
+    deadline: null,
+    intro: false,
+    introUntil: null
   };
 
   // The welcome is spoken once per auction. Every lot then gets: name, country, bidding starts.
-  if (!room.welcomed) {
+  const firstLot = !room.welcomed;
+
+  if (firstLot) {
     room.welcomed = true;
     say(room, 'Welcome to the IPL auction!', 'welcome');
   }
@@ -573,6 +597,34 @@ function startNext(room) {
     'lot',
     { name: player.fullName, country: player.country }
   );
+
+  const wait = introMs(player, firstLot);
+
+  if (wait > 0) {
+    startIntro(room, wait);
+    push(room);
+  } else {
+    scheduleBidEnd(room, BID_MS);
+    push(room);
+    scheduleAI(room);
+  }
+}
+
+// The auctioneer is speaking: bids are refused until bidding opens.
+function startIntro(room, ms) {
+  clearTimeout(room.timer);
+
+  room.current.intro = true;
+  room.current.introUntil = Date.now() + ms;
+  room.current.deadline = null;
+  room.timer = setTimeout(() => openBidding(room), ms);
+}
+
+function openBidding(room) {
+  if (room.phase !== 'bidding' || !room.current) return;
+
+  room.current.intro = false;
+  room.current.introUntil = null;
 
   scheduleBidEnd(room, BID_MS);
   push(room);
@@ -1026,7 +1078,9 @@ function resumeRoom(room, recoveredCurrent) {
 
     const rem = paused
       ? paused.resumeMs
-      : (c.deadline || now) - now;
+      : c.deadline
+        ? c.deadline - now
+        : BID_MS;
 
     if (rem <= 0) return endPlayer(room);
 
