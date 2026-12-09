@@ -37,6 +37,9 @@ const introMs = (player, withWelcome) =>
       1500 +
       (withWelcome ? WELCOME_MS : 0);
 
+// Skip Player / Skip Set need this many YES votes from franchise owners (the starter's vote counts).
+const SKIP_YES_NEEDED = +process.env.SKIP_YES_NEEDED || 2;
+
 const STEP = 50;
 const MAX_SQUAD = 25;
 const MAX_OS = 8;
@@ -872,7 +875,7 @@ function startVote(room, type, uid) {
     upcomingSet,
     yes: new Set([uid]),
     no: new Set(),
-    need: Math.floor(voters / 2) + 1,
+    need: Math.min(SKIP_YES_NEEDED, voters),   // two owners must say yes (one if only one owner is present)
     voters,
     deadline: Date.now() + VOTE_MS,
     resumeMs
