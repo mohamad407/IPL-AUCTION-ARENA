@@ -1,4 +1,3 @@
-
 // IPL Auction Arena - Express + Socket.IO.
 // The auction is server-authoritative. Guest sessions are issued by the server.
 // Rooms are persisted to MongoDB when MONGODB_URI is set.
@@ -136,6 +135,10 @@ function newRoom(code, host) {
     aiTimer: null,
     vote: null,
     pausedVote: null,
+    // Sets whose skip was approved. They are skipped only when the auction reaches them,
+    // i.e. after bidding on the current set is complete.
+    skipSets: new Set(),
+    welcomed: false,
     history: [],
     bidLog: [],
     created: Date.now(),
@@ -190,6 +193,93 @@ function skipSetBoundary(room) {
     : null;
 }
 
+// Skip Set is always available while the auction runs. It targets the NEXT set after the
+// set that is on the block now. Approval only queues the skip; it is carried out when the
+// auction reaches that set (so live bidding is never interrupted).
+function skipSetTarget(room) {
+  if (!room.current || (room.phase !== 'bidding' && room.phase !== 'gap')) {
+    return null;
+  }
+
+  const cur = room.current.player.setNo;
+
+  for (let i = room.idx + 1; i < room.queue.length; i++) {
+    const s = P(room.queue[i]).setNo;
+    if (s !== cur) return s;
+  }
+
+  return null;
+}
+
+const setLabel = setNo => {
+  const p = POOL.find(x => x.setNo === setNo);
+  return p ? p.auctionSet : String(setNo);
+};
+
+// Remaining (not yet auctioned) players grouped by set, in auction order.
+function upcomingBySet(room) {
+  const out = [];
+  const cur = room.current ? room.current.player.setNo : null;
+
+  for (const id of room.queue.slice(room.idx + 1)) {
+    const p = P(id);
+    let g = out[out.length - 1];
+
+    if (!g || g.setNo !== p.setNo) {
+      g = {
+        setNo: p.setNo,
+        label: p.auctionSet,
+        isCurrentSet: p.setNo === cur,
+        queuedSkip: room.skipSets.has(p.setNo),
+        players: []
+      };
+      out.push(g);
+    }
+
+    g.players.push({
+      id: p.playerId,
+      name: p.fullName,
+      country: p.country,
+      role: p.role,
+      base: p.reservePriceLakh,
+      overseas: isOS(p),
+      capped: p.cappedStatus
+    });
+  }
+
+  return out;
+}
+
+// Carry out approved set skips when the auction arrives at them.
+function applyPendingSkips(room) {
+  while (room.idx + 1 < room.queue.length) {
+    const setNo = P(room.queue[room.idx + 1]).setNo;
+
+    if (!room.skipSets.has(setNo)) break;
+
+    while (
+      room.idx + 1 < room.queue.length &&
+      P(room.queue[room.idx + 1]).setNo === setNo
+    ) {
+      room.idx++;
+
+      const p = P(room.queue[room.idx]);
+
+      log(room, {
+        type: 'SKIPPED',
+        player: p.fullName,
+        id: p.playerId,
+        viaSet: true
+      });
+    }
+
+    room.skipSets.delete(setNo);
+
+    log(room, { type: 'SET_SKIPPED', set: setNo, label: setLabel(setNo) });
+    say(room, `Set ${setLabel(setNo)} has been skipped.`, 'info');
+  }
+}
+
 const upcomingSetPlayers = (room, setNo) =>
   room.queue
     .slice(room.idx + 1)
@@ -207,7 +297,7 @@ function progressOf(room) {
 
 function snapshot(room) {
   const c = room.current;
-  const boundary = skipSetBoundary(room);
+  const target = skipSetTarget(room);
 
   return {
     code: room.code,
@@ -237,10 +327,14 @@ function snapshot(room) {
 
     skip: {
       player: canSkipPlayer(room),
-      set: boundary,
-      setPlayers: boundary
-        ? upcomingSetPlayers(room, boundary).length
-        : 0
+      set: target,
+      setLabel: target ? setLabel(target) : null,
+      setPlayers: target
+        ? upcomingSetPlayers(room, target).length
+        : 0,
+      setQueued: target !== null && room.skipSets.has(target),
+      setPending: [...room.skipSets],
+      atBoundary: skipSetBoundary(room) !== null
     },
 
     vote: room.vote && {
@@ -263,10 +357,12 @@ function push(room) {
   persist(room);
 }
 
-const say = (room, text) =>
+const say = (room, text, kind = 'info', extra = {}) =>
   io.to(room.code).emit('announce', {
     id: ++room.evId,
-    text
+    text,
+    kind,
+    ...extra
   });
 
 const log = (room, e) =>
@@ -367,6 +463,7 @@ function roomToDoc(room) {
     },
 
     gapDeadline: room.gapDeadline,
+    skipSets: [...room.skipSets],
 
     vote: room.vote
       ? {
@@ -440,6 +537,8 @@ function startNext(room) {
   clearTimeout(room.timer);
   room.timer = null;
 
+  applyPendingSkips(room);
+
   room.idx++;
 
   if (room.idx >= room.queue.length) {
@@ -462,9 +561,17 @@ function startNext(room) {
     deadline: null
   };
 
+  // The welcome is spoken once per auction. Every lot then gets: name, country, bidding starts.
+  if (!room.welcomed) {
+    room.welcomed = true;
+    say(room, 'Welcome to the IPL auction!', 'welcome');
+  }
+
   say(
     room,
-    `Welcome to the IPL auction. The next player is ${player.fullName}. The base price is ${fmt(player.reservePriceLakh)}. Bidding is now open.`
+    `${player.fullName}, from ${player.country}. Bidding starts now.`,
+    'lot',
+    { name: player.fullName, country: player.country }
   );
 
   scheduleBidEnd(room, BID_MS);
@@ -685,10 +792,14 @@ function startVote(room, type, uid) {
   let upcomingSet = null;
 
   if (type === 'set') {
-    upcomingSet = skipSetBoundary(room);
+    upcomingSet = skipSetTarget(room);
 
     if (upcomingSet === null) {
-      return 'Skip Set is only available at a set boundary, after the last player of a set';
+      return 'There is no later set left to skip';
+    }
+
+    if (room.skipSets.has(upcomingSet)) {
+      return `Set ${setLabel(upcomingSet)} is already queued to be skipped`;
     }
   }
 
@@ -752,36 +863,20 @@ function resolveVote(room, approved) {
   }
 
   if (approved && v.type === 'set') {
-    clearTimeout(room.timer);
-    room.timer = null;
-
-    while (
-      room.idx + 1 < room.queue.length &&
-      P(room.queue[room.idx + 1]).setNo === v.upcomingSet
-    ) {
-      room.idx++;
-
-      const p = P(room.queue[room.idx]);
-
-      log(room, {
-        type: 'SKIPPED',
-        player: p.fullName,
-        id: p.playerId,
-        viaSet: true
-      });
-    }
+    // Queue only. The set is skipped when the auction reaches it.
+    room.skipSets.add(v.upcomingSet);
 
     log(room, {
-      type: 'SET_SKIPPED',
-      set: v.upcomingSet
+      type: 'SET_SKIP_QUEUED',
+      set: v.upcomingSet,
+      label: setLabel(v.upcomingSet)
     });
 
-    say(room, `Set ${v.upcomingSet} has been skipped.`);
-
-    scheduleGap(room, 1500);
-    push(room);
-
-    return;
+    say(
+      room,
+      `Set ${setLabel(v.upcomingSet)} will be skipped once bidding on the current set is complete.`,
+      'info'
+    );
   }
 
   resumeAfterVote(room, v.resumeMs);
@@ -847,6 +942,8 @@ function roomFromDoc(doc) {
   }
 
   room.gapDeadline = doc.gapDeadline || null;
+  room.skipSets = new Set(doc.skipSets || []);
+  room.welcomed = doc.idx >= 0;
 
   room.pausedVote = doc.vote
     ? { resumeMs: doc.vote.resumeMs }
@@ -1370,6 +1467,20 @@ io.on('connection', sock => {
 
   // ---- AuctionIQ ----
 
+  // Read-only: players still to come, grouped by set.
+  sock.on('upcoming', cb => {
+    const r = roomOf(sock);
+
+    if (!r || !r.participants.has(uid)) {
+      return cb({ error: 'Join a room first' });
+    }
+
+    cb({
+      sets: upcomingBySet(r),
+      pending: [...r.skipSets]
+    });
+  });
+
   sock.on('iq', async (q, cb) => {
     if (limited(uid)) {
       return cb({ answer: 'Slow down a little.' });
@@ -1526,6 +1637,8 @@ module.exports = {
   voiceRoster,
   canSkipPlayer,
   skipSetBoundary,
+  skipSetTarget,
+  upcomingBySet,
   roomToDoc,
   roomFromDoc,
   reconcilePurchases,
