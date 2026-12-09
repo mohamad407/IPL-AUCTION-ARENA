@@ -35,58 +35,70 @@ function roomWith(n) {
   a(startVote(r0, 'player', 'u0') === 'Player can only be skipped before the first bid', 'Skip Player blocked after a bid');
   r0.current.bidder = null;
 
-  // ---- Skip Set: only at a real set boundary ----
-  const { skipSetBoundary } = require('../server');
-  // helper: run the auction without bids (each player goes unsold) until the gap after the LAST player of a set
-  const advanceToSetBoundary = (room, targetSet) => {
-    for (let guard = 0; guard < 400; guard++) {
-      if (room.phase === 'gap' && room.current.player.setNo === targetSet && skipSetBoundary(room) !== null) return true;
-      if (room.phase === 'bidding') { endPlayer(room); }
-      else if (room.phase === 'gap') { clearTimeout(room.timer); room.timer = null; startNext(room); }
-      else return false;
-    }
-    return false;
-  };
+  // ---- Skip Set: always available; the skip is carried out only after the current set's bidding ----
+  const { skipSetTarget, snapshot } = require('../server');
   const sets = [...new Set(POOL.map(p => p.setNo))];
   const firstSet = P(POOL[0].playerId).setNo;
+  const humans = room => Object.values(room.teams).forEach(t => t.ai = false);
+  const quiet = room => { clearTimeout(room.timer); clearTimeout(room.aiTimer); room.timer = null; };
 
-  // Mid-set gap: after the first player of set 1 (set 1 has more players) Skip Set must be refused
-  const m = roomWith(3); Object.values(m.teams).forEach(t => t.ai = false);
-  startNext(m); endPlayer(m);                       // first player unsold -> gap, still inside set 1
-  a(m.phase === 'gap' && skipSetBoundary(m) === null, 'mid-set gap: no Skip Set boundary');
-  a(startVote(m, 'set', 'u0') === 'Skip Set is only available at a set boundary, after the last player of a set', 'mid-set gap: Skip Set refused');
-  clearTimeout(m.timer); clearTimeout(m.aiTimer); m.timer = null;
+  // 1) Available mid-set, even while a bid is live. It targets the NEXT set only.
+  const m = roomWith(3); humans(m); startNext(m); quiet(m);
+  m.current.bidder = 'GT'; m.current.price += 50;            // live bidding with a bid placed
+  const nextSet = skipSetTarget(m);
+  a(nextSet !== null && nextSet !== firstSet, `Skip Set is active mid-set and targets the next set (${nextSet})`);
+  a(snapshot(m).skip.set === nextSet && snapshot(m).skip.setQueued === false, 'snapshot exposes the active Skip Set target');
+  a(startVote(m, 'set', 'u0') === null, 'Skip Set vote opens during live bidding');
+  a(startVote(m, 'set', 'u1') === 'A vote is already active', 'only one vote at a time');
+  resolveVote(m, false);
+  a(!m.skipSets.has(nextSet), 'rejected vote queues nothing');
+  quiet(m);
 
-  // Valid boundary: walk to the gap after the last player of set 1 (approved vote case)
-  const b = roomWith(3); Object.values(b.teams).forEach(t => t.ai = false); startNext(b);
-  a(advanceToSetBoundary(b, firstSet), 'reached the gap at the end of set ' + firstSet);
-  const upcoming = skipSetBoundary(b);
-  a(upcoming !== null && upcoming !== firstSet, `boundary: next set ${upcoming} differs from current set ${firstSet}`);
-  const upcomingIds = b.queue.slice(b.idx + 1).filter(id => P(id).setNo === upcoming);
-  const idxBefore = b.idx;
-  a(startVote(b, 'set', 'u0') === null, 'valid boundary: Skip Set vote opens');
-  a(b.timer === null, 'gap timer paused while the Skip Set vote runs');
-  // rejected/expired: resume the normal gap timer
-  await sleep(1300);                                 // VOTE_MS 1200 expires without quorum
-  a(b.vote === null && b.idx === idxBefore, 'rejected Skip Set: nothing skipped');
-  a(b.timer !== null && b.phase === 'gap', 'rejected Skip Set: gap timer resumed');
-  await sleep(550);
-  a(b.phase === 'bidding' && b.idx === idxBefore + 1, 'rejected Skip Set: normal auction continues with the next player');
-  clearTimeout(b.timer); clearTimeout(b.aiTimer);
-
-  // Approved vote at a boundary skips exactly the upcoming set
-  const c = roomWith(3); Object.values(c.teams).forEach(t => t.ai = false); startNext(c);
-  advanceToSetBoundary(c, firstSet);
-  const up2 = skipSetBoundary(c);
-  const upIds = c.queue.slice(c.idx + 1).filter(id => P(id).setNo === up2);
+  // 2) Approved vote only QUEUES the skip; nothing is skipped yet
+  const c = roomWith(3); humans(c); startNext(c); quiet(c);
+  const target = skipSetTarget(c);
+  const targetIds = c.queue.filter(id => P(id).setNo === target);
   startVote(c, 'set', 'u0'); c.vote.yes.add('u1'); resolveVote(c, true);
+  a(c.skipSets.has(target), 'approved vote queues the set');
+  a(!c.history.some(h => h.type === 'SKIPPED'), 'nothing is skipped at approval time');
+  a(c.history.some(h => h.type === 'SET_SKIP_QUEUED' && h.set === target), 'SET_SKIP_QUEUED recorded');
+  a(snapshot(c).skip.setQueued === true, 'snapshot says the set is queued');
+  a(startVote(c, 'set', 'u0') !== null, 'the same set cannot be queued twice');
+  quiet(c); c.current.bidder = null;
+
+  // 3) Keep auctioning the current set; the queued set is skipped only after the current set is done
+  let guard = 0;
+  while (guard++ < 400) {
+    quiet(c);
+    if (c.phase === 'bidding') endPlayer(c);
+    else if (c.phase === 'gap') {
+      const nextId = c.queue[c.idx + 1];
+      if (nextId !== undefined && P(nextId).setNo === target) break;       // reached the boundary
+      startNext(c);
+    } else break;
+  }
+  a(c.phase === 'gap' && P(c.queue[c.idx + 1]).setNo === target, 'current set finished normally; auction is at the boundary');
+  a(!c.history.some(h => h.type === 'SKIPPED' && h.viaSet), 'players of the current set were all auctioned (none skipped early)');
+  quiet(c); startNext(c);                                                  // gap ends -> skip applies
   const skippedIds = c.history.filter(h => h.type === 'SKIPPED' && h.viaSet).map(h => h.id);
-  a(JSON.stringify(skippedIds) === JSON.stringify(upIds), `approved vote skipped exactly the ${upIds.length} players of upcoming set ${up2}`);
-  a(c.queue[c.idx + 1] !== undefined && P(c.queue[c.idx + 1]).setNo !== up2 && P(c.queue[c.idx]).setNo === up2, 'approved vote ends on the last player of the skipped set');
-  a(c.history.some(h => h.type === 'SET_SKIPPED' && h.set === up2), 'SET_SKIPPED recorded for the right set');
-  await sleep(1600);
-  a(c.phase === 'bidding' && P(c.current.player.playerId).setNo !== up2, 'after approval the auction moves to the set after the skipped one');
-  clearTimeout(c.timer); clearTimeout(c.aiTimer);
+  a(JSON.stringify(skippedIds) === JSON.stringify(targetIds), `skipped exactly the ${targetIds.length} players of set ${target}`);
+  a(c.history.some(h => h.type === 'SET_SKIPPED' && h.set === target), 'SET_SKIPPED recorded for the right set');
+  a(!c.skipSets.has(target), 'queue entry cleared after the skip');
+  a(c.phase === 'bidding' && P(c.current.player.playerId).setNo !== target && P(c.current.player.playerId).setNo !== firstSet, 'auction moved on to the set after the skipped one');
+  quiet(c);
+
+  // 4) Last set: nothing later to skip
+  const z = roomWith(3); humans(z); startNext(z); quiet(z);
+  z.idx = z.queue.length - 1; z.current.player = P(z.queue[z.idx]);
+  a(skipSetTarget(z) === null && startVote(z, 'set', 'u0') === 'There is no later set left to skip', 'no Skip Set after the final set');
+  quiet(z);
+
+  // 5) Welcome is announced once per room
+  const w = roomWith(2); humans(w);
+  a(w.welcomed === false, 'welcome not yet spoken');
+  startNext(w); quiet(w);
+  a(w.welcomed === true, 'welcome spoken at the first lot');
+
   console.log('ALL VOTING TESTS PASSED');
   process.exit(0);
 })().catch(e => { console.error('FAIL', e); process.exit(1); });
