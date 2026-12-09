@@ -334,6 +334,24 @@
   }
 
   /* =====================================================================
+     7. PLAYER PHOTOS: /players/<playerId>.jpg (or .png / .webp); falls back to initials
+     ===================================================================== */
+  let photoFor = null;
+  function updatePhoto() {
+    const c = S.current, box = $('phw');
+    if (!c || !box || photoFor === c.player.playerId) return;
+    photoFor = c.player.playerId;
+    const old = box.querySelector('img'); if (old) old.remove();
+    const id = c.player.playerId, exts = c.player.photoUrl ? [null] : ['jpg', 'png', 'webp'];
+    const img = new Image();
+    img.alt = c.player.fullName;
+    let i = 0;
+    img.onerror = () => { i++; if (i < exts.length) img.src = '/players/' + id + '.' + exts[i]; else img.remove(); };
+    img.onload = () => { if (photoFor === id) box.appendChild(img); };
+    img.src = c.player.photoUrl || '/players/' + id + '.' + exts[0];
+  }
+
+  /* =====================================================================
      6. SOLD TICKER (floating across the top of the screen)
      ===================================================================== */
   let tickN = -1;
@@ -380,6 +398,7 @@
       floatingEvents();
       if (S.skip) updateSkipSet();
       updateIntro();
+      updatePhoto();
       updateTicker();
       watchProgress();
     } catch (e) { console.warn('enhancements', e); }
