@@ -99,6 +99,35 @@ function roomWith(n) {
   startNext(w); quiet(w);
   a(w.welcomed === true, 'welcome spoken at the first lot');
 
+
+  // ---- Skip CURRENT set (vote): the rest of this set is skipped ----
+  const cs = roomWith(3); humans(cs); startNext(cs); quiet(cs);
+  const curSet = cs.current.player.setNo;
+  const rest = cs.queue.filter(id => P(id).setNo === curSet && cs.queue.indexOf(id) > cs.idx);
+  a(snapshot(cs).skip.curSet.remaining === rest.length && rest.length > 0, 'snapshot reports how many players remain in the current set');
+  a(startVote(cs, 'curset', 'u0') === null && cs.vote.type === 'curset', 'Skip current set vote opens');
+  cs.vote.yes.add('u1'); resolveVote(cs, true);
+  a(cs.skipSets.has(curSet), 'approved: current set queued');
+  a(cs.history.some(h => h.type === 'SKIPPED' && h.id === cs.queue[0]), 'the lot on the block (no bids) is skipped with the set');
+  quiet(cs); startNext(cs); quiet(cs);
+  const skippedRest = cs.history.filter(h => h.type === 'SKIPPED' && h.viaSet).map(h => h.id);
+  a(JSON.stringify(skippedRest) === JSON.stringify(rest), `the remaining ${rest.length} players of the set are skipped`);
+  a(P(cs.current.player.playerId).setNo !== curSet, 'auction continues with the next set');
+
+  // with a bid already placed the lot finishes first
+  const cb = roomWith(3); humans(cb); startNext(cb); quiet(cb);
+  cb.current.bidder = 'GT'; cb.current.price += 50;
+  startVote(cb, 'curset', 'u0'); cb.vote.yes.add('u1'); resolveVote(cb, true);
+  a(cb.phase === 'bidding' && !cb.history.some(h => h.type === 'SKIPPED'), 'a lot that already has a bid is not skipped');
+  quiet(cb);
+
+  // last player of a set cannot be "skipped as a set"
+  const cl = roomWith(3); humans(cl); startNext(cl); quiet(cl);
+  const lastOfSet = cl.queue.filter(id => P(id).setNo === cl.current.player.setNo).pop();
+  cl.idx = cl.queue.indexOf(lastOfSet); cl.current.player = P(lastOfSet);
+  a(startVote(cl, 'curset', 'u0') === 'This is the last player of the set', 'refused on the last player of a set');
+  quiet(cl);
+
   console.log('ALL VOTING TESTS PASSED');
   process.exit(0);
 })().catch(e => { console.error('FAIL', e); process.exit(1); });
