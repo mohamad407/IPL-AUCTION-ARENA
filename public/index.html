@@ -271,7 +271,7 @@ tr.me td:first-child{box-shadow:inset 3px 0 var(--gold)}
 
 <div id="lobby" class="card hide"><h3>🏟️ Rooms</h3>
   <p class="mut">Create a private room and share its code, or enter a code to join. Each franchise can be held by one person; unpicked franchises are run by AI.</p>
-  <div class="row"><button id="create">＋ Create room</button><span class="mut">or</span><input id="code" placeholder="ROOM CODE" size="8" maxlength="6" style="text-transform:uppercase;letter-spacing:3px;text-align:center"> <button class="ghost" id="join">Join</button></div>
+  <div class="row"><select id="mode" aria-label="Auction type"><option value="standard">IPL 2027 Auction</option><option value="mega">🏆 Mega Auction (RTM)</option></select><button id="create">＋ Create room</button><span class="mut">or</span><input id="code" placeholder="ROOM CODE" size="8" maxlength="6" style="text-transform:uppercase;letter-spacing:3px;text-align:center"> <button class="ghost" id="join">Join</button></div>
   <div id="lerr" class="err" style="margin-top:8px"></div>
   <h3 style="margin:22px 0 10px">The franchises</h3><div id="franchises" class="grid"></div></div>
 
@@ -384,7 +384,7 @@ function connect(){
 }
 function show(){swap($('lobby'),$('room'))}
 const enter=r=>{if(r.error){note('lerr',r.error);return}$('lerr').textContent='';localStorage.room=r.code;show()};
-$('create').onclick=()=>sock.emit('createRoom',enter);$('join').onclick=()=>sock.emit('joinRoom',$('code').value,enter);
+$('create').onclick=()=>sock.emit('createRoom',{mode:$('mode').value},enter);$('join').onclick=()=>sock.emit('joinRoom',$('code').value,enter);
 $('leave').onclick=()=>{leaveVoice();sock.emit('leaveRoom',()=>{delete localStorage.room;S=null;prev=null;$('pick')._ready=0;$('pick').classList.remove('ready');$('final').classList.add('hide');swap($('room'),$('lobby'))})};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('rc').textContent);toast('Room code copied',true)}catch(e){toast('Copy failed — select the code manually')}};
 $('start').onclick=()=>sock.emit('start',{ai:$('ai').value},r=>r.error&&toast(r.error));
@@ -499,7 +499,7 @@ function render(){if(!S)return;phaseMsg();setText($('rc'),S.code);setText($('hos
    return `<div class="team ${mine?'mine':''} ${taken?'taken':''}" data-code="${t.code}" style="--tc:${t.color};--i:${i}">${logo(t.code,'tlogo')}<div class="tcode">${esc(t.code)}</div><div class="tn">${esc(t.name)}</div><div class="mut small">${who}</div></div>`}).join(''));
  document.querySelectorAll('#pick .team').forEach(el=>el.onclick=()=>{if(el.classList.contains('taken'))return;sock.emit('pickTeam',el.dataset.code,r=>r.error&&note('rmsg',r.error))});
  $('startrow').classList.toggle('hide',!(lobby&&S.host===me.uid));
- const act=S.phase==='bidding'||S.phase==='gap';$('auction').classList.toggle('hide',!act);
+ const act=S.phase==='bidding'||S.phase==='gap'||S.phase==='rtm'||S.phase==='settling';$('auction').classList.toggle('hide',!act);
  const c=S.current;
  if(c){const p=c.player;const bt=c.bidder&&S.teams.find(t=>t.code===c.bidder);
   $('pcard').style.setProperty('--tc',bt?bt.color:GOLD);$('bidcard').style.setProperty('--tc',bt?bt.color:GOLD);
@@ -517,7 +517,7 @@ function render(){if(!S)return;phaseMsg();setText($('rc'),S.code);setText($('hos
  setText($('sks'),sk.set?`Skip Set ${sk.set} (${sk.setPlayers} players)`:'Skip set (only at a set boundary)');
  $('sks').disabled=!(sk.set&&t&&!S.vote);
  const ph=$('phase');ph.className='phase '+(S.vote?'vote':S.phase==='bidding'?'live':'');
- setText(ph.lastChild,S.vote?'VOTE IN PROGRESS':S.phase==='bidding'?'LIVE':S.phase==='settling'?'SAVING':'NEXT LOT…');
+ setText(ph.lastChild,S.vote?'VOTE IN PROGRESS':S.phase==='bidding'?'LIVE':S.phase==='rtm'?'RTM DECISION':S.phase==='settling'?'SAVING':'NEXT LOT…');
  const pb=$('pbanner'), ps=S.persistence||{};
  if(ps.mode==='memory'){pb.classList.remove('hide');pb.innerHTML='<b>Not saved.</b> No database is configured (MONGODB_URI). Rooms and sessions are lost when the server restarts.'}
  else if(ps.mode==='mongodb'&&!ps.ok){pb.classList.remove('hide');pb.innerHTML='<b>Save failed, retrying.</b> '+esc(ps.error||'database unavailable')+'. Recent actions are not yet stored.'}
@@ -528,22 +528,24 @@ function render(){if(!S)return;phaseMsg();setText($('rc'),S.code);setText($('hos
  if(t){const cnt=r=>[...t.retained,...t.squad].filter(x=>x.role===r).length;
   const roles=['BATTER','WICKETKEEPER','ALL-ROUNDER','BOWLER'];
   const html=`<div class="myhead">${logo(t.code,'')}<b>${esc(t.name)}</b></div>
-  <div class="tiles"><div class="tile"><small>Purse</small><b>${L(t.purse)}</b></div><div class="tile"><small>Slots left</small><b>${t.slots}</b></div><div class="tile"><small>Overseas slots</small><b>${t.osSlots}</b></div><div class="tile"><small>Squad</small><b>${t.retained.length+t.squad.length}/25</b></div></div>
+  <div class="tiles"><div class="tile"><small>Purse</small><b>${L(t.purse)}</b></div><div class="tile"><small>Slots left</small><b>${t.slots}</b></div><div class="tile"><small>Overseas slots</small><b>${t.osSlots}</b></div><div class="tile"><small>Squad</small><b>${t.retained.length+t.squad.length}/25</b></div>${S.mode==='mega'?`<div class="tile"><small>RTM cards</small><b>${t.rtm}</b></div>`:''}</div>
   <div class="chips">${roles.map(r=>`<span class="chip">${r}: <b>${cnt(r)}</b></span>`).join('')}</div>
   <details><summary>Retained (${t.retained.length}, not auctioned)</summary><div class="body chips">${t.retained.map(x=>`<span class="chip">${esc(x.fullName)}</span>`).join('')}</div></details>
   <details open><summary>Bought (${t.squad.length})</summary><div class="body chips">${t.squad.map(x=>`<span class="chip">${esc(x.fullName)} <b style="color:var(--gold)">${L(x.price)}</b></span>`).join('')||'<span class="mut">Nothing yet — place a bid!</span>'}</div></details>`;
   const open=[...$('mine').querySelectorAll('details')].map(d=>d.open);
   if(setHTML($('mine'),html))$('mine').querySelectorAll('details').forEach((d,i)=>{if(open[i]!==undefined)d.open=open[i]})}
  else setHTML($('mine'),'<span class="mut">Pick a franchise in the lobby to build your squad.</span>');
- setHTML($('tt'),'<thead><tr><th>Team</th><th>Purse</th><th>Slots</th><th>Overseas slots</th><th>Squad (retained + bought)</th></tr></thead><tbody>'+S.teams.map(t=>`<tr class="${c&&c.bidder===t.code?'lead':''} ${me_p()&&me_p().team===t.code?'me':''}"><td>${tb(t.code,t.color)} ${owner(t)}</td><td>${L(t.purse)}<span class="pbar"><i style="width:${maxPurse?Math.round(t.purse/maxPurse*100):0}%"></i></span></td><td>${t.slots}</td><td>${t.osSlots}</td><td>${t.retained.length} + ${t.squad.length} = ${t.retained.length+t.squad.length}</td></tr>`).join('')+'</tbody>');
+ setHTML($('tt'),'<thead><tr><th>Team</th><th>Purse</th><th>Slots</th><th>Overseas slots</th>'+(S.mode==='mega'?'<th>RTM</th>':'')+'<th>Squad (retained + bought)</th></tr></thead><tbody>'+S.teams.map(t=>`<tr class="${c&&c.bidder===t.code?'lead':''} ${me_p()&&me_p().team===t.code?'me':''}"><td>${tb(t.code,t.color)} ${owner(t)}</td><td>${L(t.purse)}<span class="pbar"><i style="width:${maxPurse?Math.round(t.purse/maxPurse*100):0}%"></i></span></td><td>${t.slots}</td><td>${t.osSlots}</td>${S.mode==='mega'?`<td>${t.rtm}/${t.rtmTotal}</td>`:''}<td>${t.retained.length} + ${t.squad.length} = ${t.retained.length+t.squad.length}</td></tr>`).join('')+'</tbody>');
  const hs=S.history,n0=prev.hl0;
  const hrow=(h,i)=>{const cls=i>=n0?' in':'';
-   if(h.type==='SOLD')return `<div class="h sold${cls}"><em>SOLD</em>${esc(h.player)} → ${tb(h.team,tcolor(h.team))}<span class="pr">${L(h.price)}</span></div>`;
+   if(h.type==='SOLD'&&!h.viaRtm)return `<div class="h sold${cls}"><em>SOLD</em>${esc(h.player)} → ${tb(h.team,tcolor(h.team))}<span class="pr">${L(h.price)}</span></div>`;
    if(h.type==='UNSOLD')return `<div class="h unsold${cls}"><em>UNSOLD</em>${esc(h.player)}</div>`;
    if(h.type==='SKIPPED')return `<div class="h skip${cls}"><em>SKIPPED</em>${esc(h.player)}</div>`;
    if(h.type==='VOTE')return `<div class="h skip${cls}"><em>VOTE</em>skip ${esc(h.kind)}: ${h.approved?'approved ✅':'not approved ❌'}</div>`;
    if(h.type==='SET_SKIP_QUEUED')return `<div class="h skip${cls}"><em>SET QUEUED</em>${esc(h.label||h.set)} will be skipped after the current set</div>`;
    if(h.type==='SET_SKIPPED')return `<div class="h skip${cls}"><em>SET SKIPPED</em>${esc(h.label||h.set)}</div>`;
+   if(h.type==='SOLD'&&h.viaRtm)return `<div class="h sold${cls}"><em>SOLD · RTM</em>${esc(h.player)} → ${tb(h.team,tcolor(h.team))}<span class="pr">${L(h.price)}</span></div>`;
+   if(h.type&&h.type.indexOf('RTM_')===0)return `<div class="h skip${cls}"><em>RTM</em>${esc(h.text||h.type)}</div>`;
    return `<div class="h${cls}">${esc(h.type)}</div>`};
  setHTML($('hist'),hs.map((h,i)=>hrow(h,i)).reverse().join('')||'<span class="mut">No sales yet.</span>');
  prev.hl0=hs.length;
