@@ -19,6 +19,11 @@ const PLAYERS = require('./seed/ipl2027_players.json');
 const TEAMS = require('./seed/ipl2027_teams.json');
 const RETAINED = require('./seed/ipl2027_retained_players.json').players || [];
 
+// Mega Auction data (IPL 2024 auction list as the player pool, 2025 retentions, RTM cards)
+const MEGA_PLAYERS = require('./seed/mega2025_players.json');
+const MEGA_TEAMS = require('./seed/mega2025_teams.json');
+const MEGA_RETAINED = require('./seed/mega2025_retained_players.json').players || [];
+
 const BID_MS = +process.env.BID_MS || 12000;
 const GAP_MS = +process.env.GAP_MS || 4000;
 const VOTE_MS = +process.env.VOTE_MS || 30000;
@@ -55,6 +60,26 @@ const POOL = PLAYERS
   .filter(p => !retainedNames.has(p.fullName))
   .sort((a, b) => a.setNo - b.setNo || a.listSrNo - b.listSrNo);
 
+// Retained players are never auctioned. They are matched by their serial number in the list,
+// because two different players share the name "Shashank Singh".
+const megaRetainedSr = new Set(MEGA_RETAINED.map(r => r.poolSr).filter(Boolean));
+
+const MEGA_POOL = MEGA_PLAYERS
+  .filter(p => !megaRetainedSr.has(p.listSrNo))
+  .sort((a, b) => a.setNo - b.setNo || a.listSrNo - b.listSrNo);
+
+const MODES = {
+  standard: { label: 'IPL 2027 Auction', pool: POOL, teams: TEAMS, retained: RETAINED },
+  mega: { label: 'IPL Mega Auction', pool: MEGA_POOL, teams: MEGA_TEAMS, retained: MEGA_RETAINED }
+};
+
+const BY_ID = new Map([...PLAYERS, ...MEGA_PLAYERS].map(p => [p.playerId, p]));
+
+const RTM_MS = +process.env.RTM_MS || 20000;
+const RTM_MAX_TOTAL = 6;     // retentions + RTM cards used, per team
+const RTM_MAX_CAPPED = 5;
+const RTM_MAX_UNCAPPED = 2;
+
 const store = new Store();
 const app = express();
 
@@ -65,7 +90,8 @@ app.get('/api/teams', (q, r) => r.json(TEAMS));
 app.get('/api/ice', (q, r) => r.json({ iceServers: iceServers() }));
 
 const server = http.createServer(app);
-const io = new Server(server);
+// compress larger state messages (helps a lot on mobile networks)
+const io = new Server(server, { perMessageDeflate: { threshold: 1024 } });
 
 const rooms = new Map();
 const sessions = new Set();
@@ -94,7 +120,7 @@ const fmt = l => l >= 100
   : `${l} lakh`;
 
 const isOS = p => p.country !== 'India';
-const P = id => PLAYERS.find(p => p.playerId === id);
+const P = id => BY_ID.get(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const cleanName = n => String(n || '')
@@ -117,10 +143,13 @@ const makeLimiter = max => {
 const limited = makeLimiter(8);
 const signalLimited = makeLimiter(60);
 
-function newRoom(code, host) {
+function newRoom(code, host, mode = 'standard') {
+  if (!MODES[mode]) mode = 'standard';
+
+  const M = MODES[mode];
   const teams = {};
 
-  TEAMS.forEach(t => {
+  M.teams.forEach(t => {
     teams[t.code] = {
       code: t.code,
       name: t.name,
@@ -128,7 +157,9 @@ function newRoom(code, host) {
       purse: t.purseLakh,
       slots: t.slots,
       osSlots: t.osSlots,
-      retained: RETAINED
+      rtm: t.rtm || 0,
+      rtmTotal: t.rtm || 0,
+      retained: M.retained
         .filter(r => r.franchise === t.code)
         .map(r => ({ ...r })),
       squad: [],
@@ -140,10 +171,12 @@ function newRoom(code, host) {
   return {
     code,
     host,
+    mode,
+    rtm: null,
     participants: new Map(),
     voice: new Map(),
     teams,
-    queue: POOL.map(p => p.playerId),
+    queue: M.pool.map(p => p.playerId),
     idx: -1,
     phase: 'lobby',
     current: null,
@@ -229,9 +262,9 @@ function skipSetTarget(room) {
   return null;
 }
 
-const setLabel = setNo => {
-  const p = POOL.find(x => x.setNo === setNo);
-  return p ? p.auctionSet : String(setNo);
+const setLabel = (room, setNo) => {
+  const id = room.queue.find(i => P(i).setNo === setNo);
+  return id !== undefined ? P(id).auctionSet : String(setNo);
 };
 
 // Remaining (not yet auctioned) players grouped by set, in auction order.
@@ -293,8 +326,8 @@ function applyPendingSkips(room) {
 
     room.skipSets.delete(setNo);
 
-    log(room, { type: 'SET_SKIPPED', set: setNo, label: setLabel(setNo) });
-    say(room, `Set ${setLabel(setNo)} has been skipped.`, 'info');
+    log(room, { type: 'SET_SKIPPED', set: setNo, label: setLabel(room, setNo) });
+    say(room, `Set ${setLabel(room, setNo)} has been skipped.`, 'info');
   }
 }
 
@@ -313,13 +346,66 @@ function progressOf(room) {
   };
 }
 
+// Slim copies keep the state message small (matters on mobile connections)
+const slimPlayer = p => ({
+  playerId: p.playerId,
+  fullName: p.fullName,
+  role: p.role,
+  country: p.country,
+  overseas: !!p.overseas,
+  cappedStatus: p.cappedStatus,
+  auctionSet: p.auctionSet,
+  price: p.price,
+  rtm: !!p.rtm
+});
+
+const slimRetained = r => ({
+  retainedId: r.retainedId,
+  fullName: r.fullName,
+  role: r.role || null,
+  overseas: !!r.overseas,
+  retentionLakh: r.retentionLakh,
+  capped: r.capped !== undefined ? r.capped : null
+});
+
+const slimTeam = t => ({
+  code: t.code,
+  name: t.name,
+  color: t.color,
+  purse: t.purse,
+  slots: t.slots,
+  osSlots: t.osSlots,
+  rtm: t.rtm || 0,
+  rtmTotal: t.rtmTotal || 0,
+  owner: t.owner,
+  ai: t.ai,
+  retained: t.retained.map(slimRetained),
+  squad: t.squad.map(slimPlayer)
+});
+
+function rtmActor(room) {
+  const r = room.rtm;
+
+  if (!r) return null;
+
+  return r.stage === 'counter' ? r.bidder : r.team;
+}
+
 function snapshot(room) {
   const c = room.current;
   const target = skipSetTarget(room);
+  const curSetNo = c ? c.player.setNo : null;
+  const curRemaining =
+    curSetNo !== null &&
+    (room.phase === 'bidding' || room.phase === 'gap')
+      ? upcomingSetPlayers(room, curSetNo).length
+      : 0;
 
   return {
     code: room.code,
     host: room.host,
+    mode: room.mode,
+    modeLabel: MODES[room.mode].label,
     phase: room.phase,
     now: Date.now(),
 
@@ -330,7 +416,18 @@ function snapshot(room) {
       online: !!p.sid
     })),
 
-    teams: Object.values(room.teams),
+    teams: Object.values(room.teams).map(slimTeam),
+
+    rtm: room.rtm && {
+      stage: room.rtm.stage,
+      team: room.rtm.team,
+      bidder: room.rtm.bidder,
+      actor: rtmActor(room),
+      basePrice: room.rtm.basePrice,
+      price: room.rtm.price,
+      deadline: room.rtm.deadline,
+      step: STEP
+    },
 
     current: c && {
       player: c.player,
@@ -347,13 +444,19 @@ function snapshot(room) {
     skip: {
       player: canSkipPlayer(room),
       set: target,
-      setLabel: target ? setLabel(target) : null,
+      setLabel: target ? setLabel(room, target) : null,
       setPlayers: target
         ? upcomingSetPlayers(room, target).length
         : 0,
       setQueued: target !== null && room.skipSets.has(target),
       setPending: [...room.skipSets],
-      atBoundary: skipSetBoundary(room) !== null
+      atBoundary: skipSetBoundary(room) !== null,
+      curSet: {
+        set: curSetNo,
+        label: curSetNo !== null ? setLabel(room, curSetNo) : null,
+        remaining: curRemaining,
+        queued: curSetNo !== null && room.skipSets.has(curSetNo)
+      }
     },
 
     vote: room.vote && {
@@ -363,7 +466,8 @@ function snapshot(room) {
       no: room.vote.no.size,
       need: room.vote.need,
       deadline: room.vote.deadline,
-      upcomingSet: room.vote.upcomingSet || null
+      upcomingSet: room.vote.upcomingSet || null,
+      count: room.vote.upcomingSet ? upcomingSetPlayers(room, room.vote.upcomingSet).length : 0
     },
 
     history: room.history,
@@ -441,12 +545,14 @@ function roomToDoc(room) {
       purse: t.purse,
       slots: t.slots,
       osSlots: t.osSlots,
+      rtm: t.rtm || 0,
       owner: t.owner,
       ai: t.ai,
 
       squad: t.squad.map(s => ({
         playerId: s.playerId,
-        price: s.price
+        price: s.price,
+        rtm: !!s.rtm
       })),
 
       retainedIds: t.retained.map(r => r.retainedId)
@@ -458,6 +564,7 @@ function roomToDoc(room) {
     code: room.code,
     host: room.host,
     phase: room.phase,
+    mode: room.mode,
     idx: room.idx,
     ai: room.ai,
     evId: room.evId,
@@ -478,8 +585,22 @@ function roomToDoc(room) {
       price: room.current.price,
       bidder: room.current.bidder,
       bids: room.current.bids,
-      deadline: room.current.deadline
+      deadline: room.current.deadline,
+      viaRtm: !!room.current.viaRtm,
+      rtmUsed: !!room.current.rtmUsed,
+      rtmMeta: room.current.rtmMeta || null
     },
+
+    rtm: room.rtm
+      ? {
+          stage: room.rtm.stage,
+          team: room.rtm.team,
+          bidder: room.rtm.bidder,
+          basePrice: room.rtm.basePrice,
+          price: room.rtm.price,
+          deadline: room.rtm.deadline
+        }
+      : null,
 
     gapDeadline: room.gapDeadline,
     skipSets: [...room.skipSets],
@@ -656,6 +777,9 @@ function endPlayer(room, forced) {
   }
 
   if (c.bidder) {
+    // Mega Auction: the former franchise may Right-To-Match before the sale is final
+    if (room.mode === 'mega' && tryStartRtm(room)) return;
+
     room.phase = 'settling';
     c.deadline = null;
     push(room);
@@ -686,7 +810,7 @@ function finishPlayer(room) {
   scheduleGap(room, GAP_MS);
 }
 
-function applySale(room, code, player, price, recovered) {
+function applySale(room, code, player, price, recovered, opts = {}) {
   const t = room.teams[code];
 
   t.purse -= price;
@@ -696,8 +820,12 @@ function applySale(room, code, player, price, recovered) {
 
   t.squad.push({
     ...player,
-    price
+    price,
+    rtm: !!opts.rtm
   });
+
+  // an RTM card is used only when the player is actually acquired through RTM
+  if (opts.rtm) t.rtm = Math.max(0, (t.rtm || 0) - 1);
 
   log(room, {
     type: 'SOLD',
@@ -706,29 +834,31 @@ function applySale(room, code, player, price, recovered) {
     team: t.code,
     price,
     purseAfter: t.purse,
+    ...(opts.rtm ? { viaRtm: true, rtmLeft: t.rtm } : {}),
     ...(recovered ? { recovered: true } : {})
   });
 
   if (!recovered) {
     say(
       room,
-      `Sold! ${player.fullName} goes to ${t.name} for ${fmt(price)}.`
+      `Sold! ${player.fullName} goes to ${t.name} for ${fmt(price)}${opts.rtm ? ' using the Right to Match' : ''}.`
     );
   }
 }
 
-async function settleAndContinue(room, code, player, price) {
+async function settleAndContinue(room, code, player, price, opts = {}) {
   for (;;) {
     try {
       const created = await store.recordPurchase(
         room.code,
         player.playerId,
         code,
-        price
+        price,
+        opts.rtm ? { rtm: true, ...(opts.meta || {}) } : {}
       );
 
       if (created) {
-        applySale(room, code, player, price, false);
+        applySale(room, code, player, price, false, opts);
       } else {
         log(room, {
           type: 'DUPLICATE_BLOCKED',
@@ -748,6 +878,363 @@ async function settleAndContinue(room, code, player, price) {
       if (room.phase !== 'settling') return;
     }
   }
+}
+
+// ---- Right To Match (Mega Auction) ----
+
+const isCapped = p => p.cappedStatus === 'Capped';
+
+// Everything that must be true for `code` to be allowed to use RTM on `player` at `price`
+function rtmValidate(room, code, player, price) {
+  const t = room.teams[code];
+
+  if (!t) return 'Unknown team';
+  if (room.mode !== 'mega') return 'RTM is only used in the Mega Auction';
+  if (!player.rtmTeam || player.rtmTeam !== code) {
+    return 'RTM is only for a player of this franchise last season';
+  }
+  if ((t.rtm || 0) <= 0) return 'No RTM cards left';
+  if (t.purse < price) return 'Insufficient purse';
+  if (t.slots <= 0) return 'No squad slots left';
+  if (isOS(player) && t.osSlots <= 0) return 'No overseas slots left';
+
+  // retention composition: retentions + RTM picks <= 6, <= 5 capped, <= 2 uncapped
+  const won = t.squad.filter(x => x.rtm);
+  const capped =
+    t.retained.filter(r => r.capped).length + won.filter(isCapped).length;
+  const uncapped =
+    t.retained.filter(r => !r.capped).length + won.filter(x => !isCapped(x)).length;
+
+  if (t.retained.length + won.length >= RTM_MAX_TOTAL) {
+    return 'Retentions plus RTM picks would exceed 6 players';
+  }
+  if (isCapped(player) && capped >= RTM_MAX_CAPPED) {
+    return 'The 5 capped-player limit for retentions and RTM is reached';
+  }
+  if (!isCapped(player) && uncapped >= RTM_MAX_UNCAPPED) {
+    return 'The 2 uncapped-player limit for retentions and RTM is reached';
+  }
+
+  return null;
+}
+
+function tryStartRtm(room) {
+  const c = room.current;
+  const F = c.player.rtmTeam;
+
+  if (!F || F === c.bidder || c.rtmUsed || !room.teams[F]) return false;
+  if ((room.teams[F].rtm || 0) <= 0) return false;
+
+  const err = rtmValidate(room, F, c.player, c.price);
+
+  if (err) {
+    log(room, {
+      type: 'RTM_UNAVAILABLE',
+      player: c.player.fullName,
+      team: F,
+      text: `${F} cannot use RTM on ${c.player.fullName}: ${err}`
+    });
+    say(room, `${room.teams[F].name} cannot use the Right to Match: ${err}.`, 'rtm');
+    return false;
+  }
+
+  c.rtmUsed = true;      // one RTM chain per player, ever
+  c.deadline = null;
+
+  room.phase = 'rtm';
+  room.rtm = {
+    stage: 'offer',
+    team: F,
+    bidder: c.bidder,
+    basePrice: c.price,
+    price: c.price,
+    deadline: Date.now() + RTM_MS
+  };
+
+  log(room, {
+    type: 'RTM_OFFER',
+    player: c.player.fullName,
+    team: F,
+    price: c.price,
+    text: `${room.teams[F].name} can use RTM on ${c.player.fullName} at ${fmt(c.price)}`
+  });
+
+  say(
+    room,
+    `${room.teams[F].name}, the highest bid for ${c.player.fullName} is ${fmt(c.price)} from ${room.teams[c.bidder].name}. Do you want to exercise your Right to Match?`,
+    'rtm'
+  );
+
+  armRtm(room);
+  push(room);
+
+  return true;
+}
+
+function armRtm(room) {
+  clearTimeout(room.timer);
+  clearTimeout(room.aiTimer);
+
+  const r = room.rtm;
+
+  if (!r) return;
+
+  room.timer = setTimeout(
+    () => rtmTimeout(room),
+    Math.max(0, r.deadline - Date.now())
+  );
+
+  if (room.teams[rtmActor(room)].ai) {
+    room.aiTimer = setTimeout(
+      () => rtmAI(room),
+      1500 + Math.random() * 1500
+    );
+  }
+}
+
+function rtmNextStage(room, stage) {
+  room.rtm.stage = stage;
+  room.rtm.deadline = Date.now() + RTM_MS;
+  armRtm(room);
+  push(room);
+}
+
+function rtmTimeout(room) {
+  const r = room.rtm;
+
+  if (!r || room.phase !== 'rtm') return;
+
+  if (r.stage === 'offer') return rtmDo(room, 'decline', 'timeout');
+  if (r.stage === 'counter') return rtmDo(room, 'hold', 'timeout');
+
+  return rtmDo(room, 'decline', 'timeout');
+}
+
+function rtmAI(room) {
+  const r = room.rtm;
+
+  if (!r || room.phase !== 'rtm') return;
+
+  const c = room.current;
+  const level = { easy: 0.7, medium: 1, hard: 1.3 }[room.ai] || 1;
+  const ctx = { progress: (room.idx + 1) / room.queue.length, level };
+
+  if (r.stage === 'offer') {
+    const F = room.teams[r.team];
+
+    return rtmDo(
+      room,
+      wantsToBid(F, c.player, r.price, ctx) ? 'exercise' : 'decline'
+    );
+  }
+
+  if (r.stage === 'counter') {
+    const B = room.teams[r.bidder];
+    const raised = r.price + STEP * (Math.random() < 0.5 ? 1 : 2);
+
+    if (
+      B.purse >= raised &&
+      Math.random() < 0.6 &&
+      wantsToBid(B, c.player, raised, ctx)
+    ) {
+      return rtmDo(room, 'raise', raised);
+    }
+
+    return rtmDo(room, 'hold');
+  }
+
+  const F = room.teams[r.team];
+
+  return rtmDo(
+    room,
+    !rtmValidate(room, r.team, c.player, r.price) &&
+      wantsToBid(F, c.player, r.price, ctx)
+      ? 'match'
+      : 'decline'
+  );
+}
+
+// Human or AI decision. Returns an error string or null.
+function rtmDo(room, action, arg) {
+  const r = room.rtm;
+  const c = room.current;
+
+  if (room.phase !== 'rtm' || !r || !c) return 'No RTM decision is pending';
+
+  const F = room.teams[r.team];
+  const B = room.teams[r.bidder];
+
+  if (r.stage === 'offer') {
+    if (action === 'exercise') {
+      const err = rtmValidate(room, r.team, c.player, r.price);
+
+      if (err) return err;
+
+      log(room, {
+        type: 'RTM_EXERCISED',
+        player: c.player.fullName,
+        team: r.team,
+        price: r.price,
+        text: `${F.name} exercised RTM on ${c.player.fullName}`
+      });
+
+      say(
+        room,
+        `${F.name} has exercised the Right to Match. ${B.name}, you may raise your bid once.`,
+        'rtm'
+      );
+
+      rtmNextStage(room, 'counter');
+      return null;
+    }
+
+    if (action === 'decline') {
+      return rtmAward(room, r.bidder, r.basePrice, false, arg === 'timeout' ? 'TIMEOUT_DECLINED' : 'DECLINED',
+        `${F.name} declined RTM`);
+    }
+
+    return 'Bad action';
+  }
+
+  if (r.stage === 'counter') {
+    if (action === 'hold') {
+      const err = rtmValidate(room, r.team, c.player, r.basePrice);
+
+      if (err) {
+        return rtmAward(room, r.bidder, r.basePrice, false, 'INVALID', `RTM no longer valid: ${err}`);
+      }
+
+      return rtmAward(room, r.team, r.basePrice, true, 'NO_RAISE_MATCHED',
+        `${B.name} did not raise. ${F.name} gets ${c.player.fullName} at ${fmt(r.basePrice)}`);
+    }
+
+    if (action === 'raise') {
+      const amount = Math.round(+arg);
+
+      if (
+        !Number.isFinite(amount) ||
+        amount <= r.price ||
+        (amount - r.basePrice) % STEP !== 0 ||
+        amount > r.basePrice + 100 * STEP
+      ) {
+        return 'Invalid raise amount';
+      }
+
+      if (B.purse < amount) return 'Insufficient purse';
+
+      r.price = amount;
+
+      log(room, {
+        type: 'RTM_RAISED',
+        player: c.player.fullName,
+        team: r.bidder,
+        price: amount,
+        text: `${B.name} raised the bid for ${c.player.fullName} to ${fmt(amount)}`
+      });
+
+      say(
+        room,
+        `${B.name} raises the bid to ${fmt(amount)}. ${F.name}, will you match?`,
+        'rtm'
+      );
+
+      // the former franchise must be able to match the new price
+      const err = rtmValidate(room, r.team, c.player, amount);
+
+      if (err) {
+        return rtmAward(room, r.bidder, amount, false, 'CANNOT_MATCH',
+          `${F.name} cannot match: ${err}`);
+      }
+
+      rtmNextStage(room, 'final');
+      return null;
+    }
+
+    return 'Bad action';
+  }
+
+  // final decision
+  if (action === 'match') {
+    const err = rtmValidate(room, r.team, c.player, r.price);
+
+    if (err) return err;
+
+    return rtmAward(room, r.team, r.price, true, 'MATCHED',
+      `${F.name} matched ${fmt(r.price)} for ${c.player.fullName}`);
+  }
+
+  if (action === 'decline') {
+    return rtmAward(room, r.bidder, r.price, false, 'DECLINED_AFTER_RAISE',
+      `${F.name} did not match. ${B.name} gets ${c.player.fullName} at ${fmt(r.price)}`);
+  }
+
+  return 'Bad action';
+}
+
+// Human entry point: only the team whose decision it is may act
+function rtmAct(room, code, action, amount) {
+  if (room.phase !== 'rtm' || !room.rtm) return 'No RTM decision is pending';
+
+  if (code !== rtmActor(room)) return 'It is not your decision';
+
+  return rtmDo(room, action, amount);
+}
+
+function rtmAward(room, winner, price, viaRtm, outcome, text) {
+  const r = room.rtm;
+  const c = room.current;
+
+  clearTimeout(room.timer);
+  clearTimeout(room.aiTimer);
+
+  room.timer = null;
+
+  const meta = {
+    rtmTeam: r.team,
+    originalBidder: r.bidder,
+    originalPrice: r.basePrice,
+    outcome
+  };
+
+  log(room, {
+    type: viaRtm ? 'RTM_WON' : 'RTM_DECLINED',
+    player: c.player.fullName,
+    team: winner,
+    price,
+    outcome,
+    text
+  });
+
+  store
+    .recordRtm({
+      roomCode: room.code,
+      playerId: c.player.playerId,
+      player: c.player.fullName,
+      rtmTeam: r.team,
+      originalBidder: r.bidder,
+      originalPrice: r.basePrice,
+      finalPrice: price,
+      winner,
+      viaRtm,
+      outcome,
+      at: new Date()
+    })
+    .catch(e => store.markErr(e));
+
+  c.bidder = winner;
+  c.price = price;
+  c.viaRtm = viaRtm;
+  c.rtmMeta = meta;
+  c.deadline = null;
+
+  room.rtm = null;
+  room.phase = 'settling';
+
+  push(room);
+
+  settleAndContinue(room, winner, c.player, price, { rtm: viaRtm, meta });
+
+  return null;
 }
 
 function bid(room, code, by) {
@@ -835,7 +1322,8 @@ function startVote(room, type, uid) {
   if (
     room.phase === 'lobby' ||
     room.phase === 'done' ||
-    room.phase === 'settling'
+    room.phase === 'settling' ||
+    room.phase === 'rtm'
   ) {
     return 'The auction is not running';
   }
@@ -854,8 +1342,24 @@ function startVote(room, type, uid) {
     }
 
     if (room.skipSets.has(upcomingSet)) {
-      return `Set ${setLabel(upcomingSet)} is already queued to be skipped`;
+      return `Set ${setLabel(room, upcomingSet)} is already queued to be skipped`;
     }
+  }
+
+  if (type === 'curset') {
+    const cur = room.current ? room.current.player.setNo : null;
+
+    if (cur === null) return 'The auction is not running';
+
+    if (room.skipSets.has(cur)) {
+      return 'The rest of this set is already queued to be skipped';
+    }
+
+    if (upcomingSetPlayers(room, cur).length === 0) {
+      return 'This is the last player of the set';
+    }
+
+    upcomingSet = cur;
   }
 
   const me = room.participants.get(uid);
@@ -924,14 +1428,36 @@ function resolveVote(room, approved) {
     log(room, {
       type: 'SET_SKIP_QUEUED',
       set: v.upcomingSet,
-      label: setLabel(v.upcomingSet)
+      label: setLabel(room, v.upcomingSet)
     });
 
     say(
       room,
-      `Set ${setLabel(v.upcomingSet)} will be skipped once bidding on the current set is complete.`,
+      `Set ${setLabel(room, v.upcomingSet)} will be skipped once bidding on the current set is complete.`,
       'info'
     );
+  }
+
+  if (approved && v.type === 'curset') {
+    // The rest of the current set is skipped. A lot that already has a bid finishes first.
+    room.skipSets.add(v.upcomingSet);
+
+    log(room, {
+      type: 'SET_SKIP_QUEUED',
+      set: v.upcomingSet,
+      label: setLabel(room, v.upcomingSet),
+      current: true
+    });
+
+    say(
+      room,
+      `The rest of set ${setLabel(room, v.upcomingSet)} will be skipped.`,
+      'info'
+    );
+
+    if (room.phase === 'bidding' && room.current && !room.current.bidder) {
+      return endPlayer(room, 'SKIPPED');
+    }
   }
 
   resumeAfterVote(room, v.resumeMs);
@@ -941,7 +1467,7 @@ function resolveVote(room, approved) {
 // ---- Restore rooms after restart ----
 
 function roomFromDoc(doc) {
-  const room = newRoom(doc.code, doc.host);
+  const room = newRoom(doc.code, doc.host, doc.mode || 'standard');
 
   room.phase = doc.phase;
   room.idx = doc.idx;
@@ -977,9 +1503,12 @@ function roomFromDoc(doc) {
       ai: td.ai
     });
 
+    if (td.rtm !== undefined) t.rtm = td.rtm;
+
     t.squad = td.squad.map(s => ({
       ...P(s.playerId),
-      price: s.price
+      price: s.price,
+      rtm: !!s.rtm
     }));
   }
 
@@ -992,9 +1521,14 @@ function roomFromDoc(doc) {
       price: doc.current.price,
       bidder: doc.current.bidder,
       bids: doc.current.bids || [],
-      deadline: doc.current.deadline || null
+      deadline: doc.current.deadline || null,
+      viaRtm: !!doc.current.viaRtm,
+      rtmUsed: !!doc.current.rtmUsed,
+      rtmMeta: doc.current.rtmMeta || null
     };
   }
+
+  room.rtm = doc.rtm || null;
 
   room.gapDeadline = doc.gapDeadline || null;
   room.skipSets = new Set(doc.skipSets || []);
@@ -1021,7 +1555,7 @@ function reconcilePurchases(room, rows) {
 
     const player = P(r.playerId);
 
-    applySale(room, r.team, player, r.price, true);
+    applySale(room, r.team, player, r.price, true, { rtm: !!r.rtm });
 
     if (
       room.current &&
@@ -1052,9 +1586,10 @@ function resumeRoom(room, recoveredCurrent) {
 
   if (
     recoveredCurrent &&
-    (room.phase === 'bidding' || room.phase === 'settling')
+    (room.phase === 'bidding' || room.phase === 'settling' || room.phase === 'rtm')
   ) {
     room.phase = 'gap';
+    room.rtm = null;
     room.current.deadline = null;
   }
 
@@ -1068,12 +1603,27 @@ function resumeRoom(room, recoveredCurrent) {
         room,
         c.bidder,
         c.player,
-        c.price
+        c.price,
+        c.viaRtm ? { rtm: true, meta: c.rtmMeta || {} } : {}
       );
     }
 
     room.phase = 'bidding';
     return endPlayer(room);
+  }
+
+  if (room.phase === 'rtm') {
+    if (!room.rtm || !room.current) {
+      room.phase = 'bidding';
+      room.rtm = null;
+      return endPlayer(room);
+    }
+
+    // give the decision-maker a fair minimum after a restart
+    room.rtm.deadline = now + Math.max(5000, (room.rtm.deadline || now) - now);
+    armRtm(room);
+
+    return push(room);
   }
 
   if (room.phase === 'bidding') {
@@ -1229,7 +1779,10 @@ io.on('connection', sock => {
     pushVoice(room);
   };
 
-  sock.on('createRoom', cb => {
+  sock.on('createRoom', (a, b) => {
+    const cb = typeof a === 'function' ? a : b;
+    const opts = a && typeof a === 'object' ? a : {};
+    const mode = opts.mode === 'mega' ? 'mega' : 'standard';
     let code;
 
     do {
@@ -1238,7 +1791,7 @@ io.on('connection', sock => {
         .toUpperCase();
     } while (rooms.has(code));
 
-    const r = newRoom(code, uid);
+    const r = newRoom(code, uid, mode);
 
     rooms.set(code, r);
 
@@ -1381,13 +1934,31 @@ io.on('connection', sock => {
   sock.on('voteStart', (type, cb) => {
     const r = roomOf(sock);
 
-    if (!r || !['player', 'set'].includes(type)) {
+    if (!r || !['player', 'set', 'curset'].includes(type)) {
       return cb({ error: 'Bad request' });
     }
 
     cb({
       error: startVote(r, type, uid)
     });
+  });
+
+  sock.on('rtm', (action, amount, cb) => {
+    if (typeof amount === 'function') {
+      cb = amount;
+      amount = undefined;
+    }
+
+    const r = roomOf(sock);
+
+    if (!r) return cb({ error: 'No room' });
+    if (limited(uid)) return cb({ error: 'Slow down' });
+
+    const p = r.participants.get(uid);
+
+    if (!p || !p.team) return cb({ error: 'You have no team' });
+
+    cb({ error: rtmAct(r, p.team, String(action), amount) });
   });
 
   sock.on('vote', (yes, cb) => {
@@ -1695,6 +2266,15 @@ module.exports = {
   canSkipPlayer,
   skipSetBoundary,
   skipSetTarget,
+  MODES,
+  MEGA_POOL,
+  MEGA_TEAMS,
+  MEGA_RETAINED,
+  rtmValidate,
+  rtmAct,
+  rtmDo,
+  tryStartRtm,
+  resumeRoom,
   upcomingBySet,
   roomToDoc,
   roomFromDoc,
