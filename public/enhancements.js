@@ -10,11 +10,18 @@
     set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
   };
 
+  /* ---- smooth mode: fewer effects on phones / low-power devices (can be switched in the panel) ---- */
+  const autoLite = matchMedia('(max-width: 820px)').matches || matchMedia('(pointer: coarse)').matches ||
+    (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4;
+  let lite = store.get('smooth', autoLite ? '1' : '0') === '1';
+  const applyLite = () => document.documentElement.classList.toggle('lite', lite);
+  applyLite();
+
   /* =====================================================================
      1. FLOATING ANIMATIONS
      ===================================================================== */
   function buildAmbient() {
-    if (reducedMotion) return;
+    if (reducedMotion || lite || document.querySelector('.fx')) return;
     const bg = document.querySelector('.bg');
     if (bg) {
       ['d', 'e'].forEach(c => { const o = document.createElement('div'); o.className = 'orb ' + c; bg.appendChild(o); });
@@ -90,7 +97,7 @@
     }
     if (hl > fxPrev.hl) {
       for (const h of S.history.slice(fxPrev.hl)) {
-        if (h.type === 'SOLD') burst(['🏏', '🎉', '✨', '💰', '⭐'], 22);
+        if (h.type === 'SOLD') burst(['🏏', '🎉', '✨', '💰', '⭐'], lite ? 8 : 22);
         else if (h.type === 'UNSOLD') burst(['💨', '😶'], 6);
         else if (h.type === 'SET_SKIPPED') burst(['⏭️', '✨'], 8);
       }
@@ -126,8 +133,27 @@
       : `<b>Skip next set</b> is always available. If approved, <b>Set ${esc(sk.setLabel)}</b> is skipped only after bidding on the current set is complete.` +
         (pend.length ? ` Queued: ${pend.length} set${pend.length > 1 ? 's' : ''}.` : ''));
 
+    // Skip CURRENT set (vote)
+    let kb = $('skc');
+    if (!kb) {
+      kb = document.createElement('button');
+      kb.id = 'skc'; kb.className = 'ghost';
+      $('sks').after(kb);
+      kb.onclick = () => sock.emit('voteStart', 'curset', r => r && r.error && note('msg', r.error));
+    }
+    const cs = sk.curSet || {};
+    const live = S.phase === 'bidding' || S.phase === 'gap';
+    setText(kb, !live ? 'Skip current set'
+      : cs.queued ? `✓ Rest of set ${cs.label} will be skipped`
+      : cs.remaining > 0 ? `Skip current set ${cs.label} (${cs.remaining} left)`
+      : 'Last player of this set');
+    kb.disabled = !(live && cs.remaining > 0 && !cs.queued && t && !S.vote);
+    kb.classList.toggle('queued', !!cs.queued);
+
     if (S.vote && S.vote.type === 'set') {
       setText($('vt'), `Skip next set ${sk.setLabel || S.vote.upcomingSet}? ${S.vote.yes}/${S.vote.need} yes needed (30 s). It is skipped after the current set finishes. Auction timer paused.`);
+    } else if (S.vote && S.vote.type === 'curset') {
+      setText($('vt'), `Skip the rest of set ${cs.label || ''} (${S.vote.count || cs.remaining} players)? ${S.vote.yes}/${S.vote.need} yes needed (30 s). A lot that already has a bid finishes first. Auction timer paused.`);
     }
   }
 
@@ -155,6 +181,7 @@
           '<label>Voice <select id="aucvoice"></select></label>' +
           '<label>Call <select id="aucmode"><option value="full">Full (bids &amp; sales)</option><option value="lots">Lots only (name &amp; country)</option></select></label>' +
           '<button class="ghost" id="auctest" type="button" style="min-height:34px;padding:6px 14px">▶ Test voice</button>' +
+          '<label><input type="checkbox" id="smooth"> ⚡ Smooth mode (fewer animations)</label>' +
         '</div>' +
       '</div>';
     $('auction').querySelector('.stage').after(card);
@@ -163,6 +190,7 @@
     $('upsets').addEventListener('toggle', e => {
       const d = e.target; if (!d.dataset || d.dataset.set == null) return;
       (d.open ? openSets.add : openSets.delete).call(openSets, +d.dataset.set);
+      fillSet(d);
     }, true);
     applyPanelOpen();
   }
@@ -200,9 +228,18 @@
         (s.queuedSkip ? '<span class="tagx s">⏭ Will be skipped</span>' : '');
       return `<details class="upset ${s.isCurrentSet ? 'cur' : ''} ${s.queuedSkip ? 'skipq' : ''}" data-set="${s.setNo}" ${open ? 'open' : ''}>` +
         `<summary>Set ${esc(s.label)} <span class="mut small">${s.players.length} player${s.players.length > 1 ? 's' : ''}${s.isCurrentSet ? ' remaining' : ''}</span>${tags}</summary>` +
-        `<div class="uplist">${s.players.map((p, i) =>
-          `<div class="upr ${p.overseas ? 'os' : ''}" style="--i:${i}"><em>${i + 1}</em><span class="pn2">${esc(p.name)}</span><span class="pc2">${esc(p.country)} · ${esc(p.role)}</span><span class="pb2">${L(p.base)}</span></div>`).join('')}</div></details>`;
+        `<div class="uplist">${open ? setRows(s) : ''}</div></details>`;
     }).join(''));
+  }
+
+  // player rows are only built for sets the user opens (keeps the page light on phones)
+  const setRows = s => s.players.map((p, i) =>
+    `<div class="upr ${p.overseas ? 'os' : ''}" style="--i:${i}"><em>${i + 1}</em><span class="pn2">${esc(p.name)}</span><span class="pc2">${esc(p.country)} · ${esc(p.role)}</span><span class="pb2">${L(p.base)}</span></div>`).join('');
+  function fillSet(d) {
+    const list = d.querySelector('.uplist');
+    if (!d.open || !list || list.firstChild || !UP) return;
+    const s = UP.sets.find(x => x.setNo === +d.dataset.set);
+    if (s) list.innerHTML = setRows(s);
   }
 
   function watchProgress() {
@@ -216,7 +253,7 @@
      Browsers can only use the voices installed on the device. A real recording of an
      auctioneer can be played for the welcome line by dropping it at /audio/welcome.mp3.
      ===================================================================== */
-  const AU = { mode: store.get('aucMode', 'full'), voiceURI: store.get('aucVoice', ''), voices: [] };
+  const AU = { mode: store.get('aucMode', lite ? 'lots' : 'full'), voiceURI: store.get('aucVoice', ''), voices: [] };
   const queue = [];
   let current = null;
 
@@ -256,7 +293,7 @@
 
     const speakParts = async () => {
       // "Name, from Country." -> short pause -> "Bidding starts now!"
-      const parts = item.text.split(/(?<=[.!?])\s+/).filter(Boolean);
+      const parts = lite ? [item.text] : item.text.split(/(?<=[.!?])\s+/).filter(Boolean);
       const calm = item.imp;
       for (let i = 0; i < parts.length && !stopped; i++) {
         await new Promise(r => utter(parts[i], calm
@@ -293,7 +330,7 @@
     if (typeof muted !== 'undefined' && muted) return;
     if (!window.speechSynthesis) return;
     const kind = (a && a.kind) || 'info';
-    const imp = kind === 'welcome' || kind === 'lot';
+    const imp = kind === 'welcome' || kind === 'lot' || kind === 'rtm';
     if (AU.mode === 'lots' && !imp) return;
     if (!imp) {                                   // stale commentary is dropped, lots and welcome never are
       for (let i = queue.length - 1; i >= 0; i--) if (!queue[i].imp) queue.splice(i, 1);
@@ -312,6 +349,8 @@
     loadVoices();
     if (window.speechSynthesis) speechSynthesis.addEventListener('voiceschanged', loadVoices);
     $('aucmode').value = AU.mode;
+    $('smooth').checked = lite;
+    $('smooth').onchange = e => { lite = e.target.checked; store.set('smooth', lite ? '1' : '0'); applyLite(); if (!lite) buildAmbient(); };
     $('aucmode').onchange = e => { AU.mode = e.target.value; store.set('aucMode', AU.mode); };
     $('aucvoice').onchange = e => { AU.voiceURI = e.target.value; store.set('aucVoice', AU.voiceURI); };
     $('auctest').onclick = () => {
@@ -368,7 +407,7 @@
   function updateTicker() {
     buildTicker();
     const sold = S.history.filter(h => h.type === 'SOLD');
-    const show = sold.length > 0 && (S.phase === 'bidding' || S.phase === 'gap' || S.phase === 'done');
+    const show = sold.length > 0 && ['bidding', 'gap', 'rtm', 'settling', 'done'].includes(S.phase);
     $('ticker').classList.toggle('hide', !show);
     if (!show || sold.length === tickN) return;
     const fresh = tickN >= 0;
@@ -378,7 +417,7 @@
       return `<span class="tk ${fresh && i === 0 ? 'new' : ''}" style="--tc:${tm.color || GOLD}">` +
         `<b class="tkn">${esc(h.player)}</b><span class="tka">→</span>` +
         `${logo(h.team, 'tl mini')}<b class="tkt">${esc(tm.name || h.team)}</b>` +
-        `<span class="tkp">${L(h.price)}</span></span>`;
+        `<span class="tkp">${L(h.price)}</span>${h.viaRtm ? '<span class="tkp">RTM</span>' : ''}</span>`;
     }).join('');
     const tr = $('tktrack'), win = tr.parentElement;
     tr.innerHTML = items;
@@ -390,21 +429,152 @@
   }
 
   /* =====================================================================
+     8. MEGA AUCTION: mode badge, RTM panel, RTM hints
+     ===================================================================== */
+  const teamOf = code => S.teams.find(t => t.code === code) || { name: code, code, rtm: 0 };
+
+  function updateModeBadge() {
+    const mega = S.mode === 'mega';
+    document.title = mega ? 'IPL Mega Auction Arena' : 'IPL Auction Arena';
+    let b = $('modechip');
+    if (!b) {
+      b = document.createElement('span');
+      b.id = 'modechip';
+      b.className = 'modechip';
+      $('rc').after(b);
+    }
+    setText(b, mega ? '🏆 MEGA AUCTION' : S.modeLabel || '');
+    b.classList.toggle('mega', mega);
+    let hb = $('hdrmode');
+    if (!hb) {
+      hb = document.createElement('span');
+      hb.id = 'hdrmode';
+      hb.className = 'modechip mega hdr';
+      const br = document.querySelector('.brand');
+      if (br) br.appendChild(hb);
+    }
+    setText(hb, 'MEGA AUCTION');
+    hb.classList.toggle('hide', !mega);
+  }
+
+  function updateLotHints() {
+    if (S.mode !== 'mega' || !S.current) return;
+    const p = S.current.player;
+    const kv = $('pkv');
+    if (kv) kv.querySelectorAll('small').forEach(sm => { if (sm.textContent === 'IPL 2026') sm.textContent = 'Last IPL team'; });
+    const tags = $('ptags');
+    if (tags && !tags.querySelector('.rtmchip')) {
+      const tm = p.rtmTeam && S.teams.find(t => t.code === p.rtmTeam);
+      const chip = document.createElement('span');
+      chip.className = 'chip rtmchip';
+      chip.textContent = tm
+        ? `🤝 RTM: ${tm.code} (${tm.rtm} card${tm.rtm === 1 ? '' : 's'} left)`
+        : '🤝 No RTM (no former franchise)';
+      tags.appendChild(chip);
+    }
+  }
+
+  function buildRtm() {
+    if ($('rtmcard')) return;
+    const card = document.createElement('div');
+    card.className = 'card hide';
+    card.id = 'rtmcard';
+    card.innerHTML = '<h3>🤝 Right to Match <span class="rtmcd" id="rtmcd"></span></h3><div id="rtmbody"></div>';
+    $('auction').querySelector('.stage').before(card);
+    card.addEventListener('click', e => {
+      const b = e.target.closest('button[data-a]');
+      if (!b || b.disabled) return;
+      b.disabled = true;
+      sock.emit('rtm', b.dataset.a, b.dataset.amt ? +b.dataset.amt : undefined, r => {
+        if (r && r.error) { toast(r.error); b.disabled = false; }
+      });
+    });
+    setInterval(() => {
+      if (!S || S.phase !== 'rtm' || !S.rtm) return;
+      const sec = Math.max(0, Math.ceil((S.rtm.deadline - Date.now()) / 1000));
+      setText($('rtmcd'), sec + 's');
+    }, 500);
+  }
+
+  function updateRtm() {
+    buildRtm();
+    const card = $('rtmcard'), r = S.rtm;
+    const on = S.phase === 'rtm' && r && S.current;
+    card.classList.toggle('hide', !on);
+    if (!on) return;
+    const p = S.current.player, F = teamOf(r.team), B = teamOf(r.bidder), me = myT();
+    const mineAct = me && me.code === r.actor;
+    const stepNo = { offer: 1, counter: 2, final: 3 }[r.stage];
+    const dots = ['RTM offer', 'Bidder may raise', 'Final decision'].map((l, i) =>
+      `<span class="rtmstep ${i + 1 === stepNo ? 'on' : i + 1 < stepNo ? 'done' : ''}">${i + 1}. ${l}</span>`).join('');
+    let text, btns = '';
+    if (r.stage === 'offer') {
+      text = `<b>${esc(F.name)}</b> played <b>${esc(p.fullName)}</b> last season. Highest bid: <b>${L(r.price)}</b> by ${esc(B.name)}. Use the Right to Match?`;
+      if (mineAct) btns = `<button class="gold" data-a="exercise">✋ Exercise RTM (${F.rtm} card${F.rtm === 1 ? '' : 's'} left)</button><button class="ghost" data-a="decline">Decline</button>`;
+    } else if (r.stage === 'counter') {
+      text = `<b>${esc(F.name)}</b> exercised RTM at <b>${L(r.price)}</b>. <b>${esc(B.name)}</b> can raise the bid once, or keep it.`;
+      if (mineAct) {
+        const room = B.purse;
+        btns = [1, 2, 4].map(k => r.price + r.step * k).filter(v => v <= room)
+          .map(v => `<button class="gold" data-a="raise" data-amt="${v}">Raise to ${L(v)}</button>`).join('') +
+          `<button class="ghost" data-a="hold">Keep ${L(r.price)} (no raise)</button>`;
+      }
+    } else {
+      text = `<b>${esc(B.name)}</b> raised to <b>${L(r.price)}</b>. <b>${esc(F.name)}</b>: match the new price, or decline?`;
+      if (mineAct) btns = `<button class="gold" data-a="match">✅ Match ${L(r.price)}</button><button class="ghost" data-a="decline">Decline</button>`;
+    }
+    const wait = mineAct ? '<b class="rtmyou">Your decision</b>' : `<span class="mut">Waiting for ${esc(teamOf(r.actor).name)}…</span>`;
+    setHTML($('rtmbody'), `<div class="rtmsteps">${dots}</div><p>${text}</p><div class="rtmbtns">${btns || wait}</div>`);
+    if (mineAct && S.phase === 'rtm') { try { navigator.vibrate && navigator.vibrate(60); } catch (e) { /* ignore */ } }
+  }
+
+  /* =====================================================================
+     9. MOBILE: keep BID reachable, calmer rendering
+     ===================================================================== */
+  function updateMobileBar() {
+    const on = !!(S && ['bidding', 'gap', 'rtm', 'settling'].includes(S.phase));
+    document.body.classList.toggle('inauc', on);
+  }
+
+  // confetti is lighter in smooth mode
+  if (typeof confetti === 'function') {
+    const oc = confetti;
+    window.confetti = function (c) {
+      oc(c);
+      if (lite && typeof parts !== 'undefined' && parts.length > 45) parts.length = 45;
+    };
+  }
+
+  /* =====================================================================
      wiring: wrap render()
      ===================================================================== */
   const origRender = window.render;
+  let frame = 0;
+
+  function afterRender() {
+    if (!S) return;
+    if (!$('upcard') && $('auction')) { buildPanel(); buildAuctioneerControls(); }
+    updateModeBadge();
+    floatingEvents();
+    if (S.skip) updateSkipSet();
+    updateIntro();
+    updatePhoto();
+    updateLotHints();
+    updateRtm();
+    updateTicker();
+    updateMobileBar();
+    const hd = document.querySelector('header');
+    if (hd) document.documentElement.style.setProperty('--hdrh', hd.offsetHeight + 'px');
+    watchProgress();
+  }
+
+  // several state messages in one frame are drawn once (smoother on phones)
   window.render = function () {
-    origRender.apply(this, arguments);
-    try {
-      if (!S) return;
-      if (!$('upcard') && $('auction')) { buildPanel(); buildAuctioneerControls(); }
-      floatingEvents();
-      if (S.skip) updateSkipSet();
-      updateIntro();
-      updatePhoto();
-      updateTicker();
-      watchProgress();
-    } catch (e) { console.warn('enhancements', e); }
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      try { origRender(); afterRender(); } catch (e) { console.warn('enhancements', e); }
+    });
   };
 
   buildAmbient();
