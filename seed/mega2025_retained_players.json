@@ -3,8 +3,7 @@
  "source": "IPL 2025 Mega Auction retentions (supplied by user)",
  "notes": [
   "Retention salaries are already deducted from the purses in mega2025_teams.json.",
-  "`capped` flags drive the RTM composition rule (max 5 capped + 2 uncapped retained/RTM per team). Edit them here if needed.",
-  "`poolSr` is the player's List Sr. No. in the IPL 2024 auction list; those entries are removed from the auction pool (two different players are called Shashank Singh in that list)."
+  "`capped` flags drive the RTM composition rule (max 5 capped + 2 uncapped retained/RTM per team). Edit them here if needed."
  ],
  "players": [
   {
@@ -93,8 +92,7 @@
    "role": "WICKETKEEPER",
    "capped": true,
    "retained": true,
-   "retainedId": "M008",
-   "poolSr": 21
+   "retainedId": "M008"
   },
   {
    "fullName": "Abhishek Porel",
@@ -160,8 +158,7 @@
    "role": "ALL-ROUNDER",
    "capped": false,
    "retained": true,
-   "retainedId": "M014",
-   "poolSr": 45
+   "retainedId": "M014"
   },
   {
    "fullName": "Rinku Singh",
@@ -227,8 +224,7 @@
    "role": "ALL-ROUNDER",
    "capped": false,
    "retained": true,
-   "retainedId": "M020",
-   "poolSr": 52
+   "retainedId": "M020"
   },
   {
    "fullName": "Nicholas Pooran",
@@ -349,8 +345,7 @@
    "role": "ALL-ROUNDER",
    "capped": false,
    "retained": true,
-   "retainedId": "M031",
-   "poolSr": 237
+   "retainedId": "M031"
   },
   {
    "fullName": "Prabhsimran Singh",
@@ -460,8 +455,7 @@
    "role": "BOWLER",
    "capped": false,
    "retained": true,
-   "retainedId": "M041",
-   "poolSr": 59
+   "retainedId": "M041"
   },
   {
    "fullName": "Pat Cummins",
@@ -472,8 +466,7 @@
    "role": "ALL-ROUNDER",
    "capped": true,
    "retained": true,
-   "retainedId": "M042",
-   "poolSr": 9
+   "retainedId": "M042"
   },
   {
    "fullName": "Abhishek Sharma",
@@ -495,8 +488,7 @@
    "role": "BATTER",
    "capped": true,
    "retained": true,
-   "retainedId": "M044",
-   "poolSr": 2
+   "retainedId": "M044"
   },
   {
    "fullName": "Heinrich Klaasen",
